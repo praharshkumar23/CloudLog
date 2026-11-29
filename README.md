@@ -218,3 +218,37 @@ security work honestly.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+## Beginner-Friendly Terms & Tool Boundaries
+
+| Term | Plain-English meaning |
+|---|---|
+| **Log triage** | A first review of log data to identify what may need deeper investigation. |
+| **Parser** | Code that reads raw log text and extracts useful fields such as timestamp, IP address, user, or event type. |
+| **Normalization** | Converting different log formats into a shared structure so events can be compared. |
+| **Heuristic rule** | A rule based on a practical pattern or clue. It can be useful but may produce false positives or miss unusual attacks. |
+| **Deterministic detection** | A rule that gives the same result for the same input and configuration. It is different from a model that generates probabilistic predictions. |
+| **Event correlation** | Linking related events using shared details, such as an IP address, username, hash, or process identifier. |
+| **Incident** | A group of related events that may represent one security issue and should be investigated together. |
+| **MITRE ATT&CK** | A knowledge base that names common attacker tactics and techniques. |
+| **False positive / false negative** | A false positive flags benign activity; a false negative fails to flag malicious activity. |
+| **Web Worker** | A browser feature that runs JavaScript in a background thread so longer tasks do not freeze the page interface. |
+| **Client-side** | Processing that happens in the user's browser or device rather than on a remote server. |
+| **AES-256-GCM** | An authenticated encryption mode that uses a 256-bit key to protect data and detect tampering. Security still depends on correct implementation and strong key handling. |
+| **SIEM** | A platform used to collect and analyze logs. CloudLog is described as a triage helper, not a full SIEM replacement. |
+
+### Beginner workflow
+
+Load a sample log, review the summary, open an incident, inspect the linked events, and confirm why the tool assigned its verdict. Compare related evidence and export a report only after reviewing it. Treat every automated result as a lead for investigation, not a final incident decision.
+
+
+---
+
+## Maintainer & Learning Notes
+
+Maintained by **Praharsh Kumar** as part of an entry-level cybersecurity and technical learning portfolio. This README is written to help beginners understand the purpose of the project and the terms used in it.
+
+When reusing any dataset, screenshot, sample log, code, or other third-party material, keep the original author's credit and follow the source project's license. Existing source references in this README are retained.
+
+[GitHub](https://github.com/praharshkumar23) · [LinkedIn](https://www.linkedin.com/in/praharshkumar23)
