@@ -207,13 +207,8 @@ See **[docs/DETECTION.md](docs/DETECTION.md)** for the detection architecture, f
 
 ## How this was built
 
-CloudLog was designed, directed, and tested by me (**Praharsh**). I used **AI assistance
-(Anthropic's Claude)** as a pair-programmer — writing and refining code, reviewing logic,
-stress-testing detections, and drafting documentation. The requirements, the security
-decisions, the testing against real logs, and every honesty call were mine, and I verified
-behavior against real datasets and the automated test suite rather than trusting generated
-output blindly. I note this openly because transparency about tooling is part of doing
-security work honestly.
+CloudLog was designed, directed, and tested by me (**Praharsh**). I used **AI assistanceas a pair-programmer — writing and refining code, reviewing logic,
+stress-testing detections, and drafting documentation. The requirements, the security decisions, the testing against real logs, and every honesty call were mine, and I verified behavior against real datasets and the automated test suite rather than trusting generated output blindly. I note this openly because transparency about tooling is part of doing security work honestly.
 
 ## License
 
