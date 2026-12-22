@@ -1,75 +1,89 @@
 # CloudLog
 
-[![CI](https://github.com/praharshkumar23/CloudLog/actions/workflows/ci.yml/badge.svg)](https://github.com/praharshkumar23/CloudLog/actions/workflows/ci.yml)  
+[![CI](https://github.com/praharshkumar23/CloudLog/actions/workflows/ci.yml/badge.svg)](https://github.com/praharshkumar23/CloudLog/actions/workflows/ci.yml)
 
-**A single-file, offline security log triage tool.** Drop in raw logs from almost any
-system and CloudLog flags likely attacks, groups related events into incidents, ranks
-them by priority, and helps you investigate — entirely in your browser, with nothing
-sent anywhere.
+**A local-first security log triage and investigation tool.** Load supported log files and CloudLog
+parses, normalizes, detects, correlates, and explains suspicious activity in your browser.
 
-> ⚡ Zero install · 📄 One HTML file · 🔒 100% client-side · 🧭 MITRE ATT&CK–mapped
+> ⚡ No install · 📄 Single-file app · 🔒 Local-first core analysis · 🧭 MITRE ATT&CK–mapped
 
-**Live demo:** `https://praharshkumar23.github.io/CloudLog/` *(enable GitHub Pages — see [Deploy](#deploy-github-pages))*
+**Live demo:** [Open CloudLog](https://praharshkumar23.github.io/CloudLog/) ·
+[Read the user guide](docs/USER-GUIDE.md)
+
+The core parsing and detection workflow runs locally. Optional threat-intelligence enrichment
+and AI explanations make separate, user-triggered network requests; what they send is described
+in [Data handling](docs/USER-GUIDE.md#data-handling-and-privacy).
 
 ---
 
 ## Screenshots
 
-> Add your own images to `docs/screenshots/` with the names below and they'll render here.
-
 | Summary — plain-English verdict | Investigate — ranked incidents |
 |---|---|
-| ![Summary](docs/screenshots/summary.png) | ![Investigate](docs/screenshots/investigate.png) |
+| ![CloudLog summary view](https://github.com/user-attachments/assets/f528ea93-9ce4-4366-8dbf-4d957db343bf) | ![CloudLog investigation view](https://github.com/user-attachments/assets/c37d43bd-acaf-4461-9cbe-89468463d293) |
 
 | Hunt — filter by Event ID / type / IP | Evidence graph — how events connect |
 |---|---|
-| ![Hunt](docs/screenshots/hunt.png) | ![Evidence graph](docs/screenshots/graph.png) |
+| ![CloudLog hunt workbench](https://github.com/user-attachments/assets/e8ad26be-d48f-4545-a521-d36c3decfc68) | ![CloudLog evidence graph](https://github.com/user-attachments/assets/94a38f3d-781f-4799-ab37-c5fda6eb916d) |
+
+These previews use hosted GitHub attachment images; no missing local PNG files are required.
 
 ## What it is
 
-Security teams drown in log noise. CloudLog is an `index.html` file that runs completely
-in the browser — no server, no dependencies, no data leaving the machine. You give it a
-log file and it does the first pass of triage for you: what looks malicious, what's
-suspicious, what's normal, why, and what to look at first.
+Security teams receive logs in different formats and often have to inspect raw events manually.
+CloudLog provides a local first-pass triage workflow: it detects supported formats, normalizes
+fields, scores events with readable rules, groups related activity, and gives the analyst evidence
+to investigate.
 
-It is a **triage assistant**, not a SIEM replacement. It catches common, known attack
-patterns and stays quiet on benign data. See [Honest limitations](#honest-limitations) —
-that section is the point, not the fine print.
+CloudLog is a **triage assistant**, not a SIEM, EDR, threat-intelligence platform, or replacement
+for an analyst. Results are heuristic leads; the analyst must validate them against source systems
+and business context.
 
 ## Features
 
-- **Reads almost any log format** — JSON, NDJSON, CSV/TSV, syslog, CEF, Apache/CLF,
-  logfmt, and native handling for AWS GuardDuty, Zeek, Windows/Sysmon, and
-  Splunk/Wazuh/Sentinel exports. It auto-detects the format.
-- **Explainable detection** — each event is scored malicious / suspicious / info by
-  deterministic, readable rules mapped to **MITRE ATT&CK**. No black-box ML; every
-  verdict traces to a rule you can read and change.
-- **Incident correlation** — links related events by IP, user, hash, domain, and
-  process/session/logon IDs, then ranks incidents **P1–P3** (P1 reserved for confirmed
-  compromise, so the queue stays meaningful).
-- **Plain-English summary** — "we looked at N events, X look like real attacks, here's
-  what to do," plus a data-completeness note and an early-kill-chain warning so low/medium
-  recon and credential activity doesn't get bulk-dismissed.
-- **Investigate & pivot** — click any IP, user, or incident to drill in; a slide-in
-  drawer shows full event/incident detail with linked entities and recommended steps.
-- **Hunt workbench** — filter by Event ID, event type, IP, user, keyword, severity,
-  source, or time window; live breakdowns; export results to CSV/JSON.
-- **Evidence graph & attack chain** — see how events connect.
-- **Optional AI Analyst** — bring your own API key for natural-language explanations
-  (explanations only; it never makes the security decisions).
-- **Access control & encryption** — set an admin code, issue login codes to teammates,
-  export a locked shareable copy, and save cases encrypted with **AES-256-GCM**.
+- **Multi-format parsing** — JSON/NDJSON, CSV/TSV, BSD/RFC5424 syslog, CEF, Apache/CLF,
+  logfmt/key-value, classic PCAP/PCAP, and source-aware handling for AWS GuardDuty, Zeek,
+  Windows/Sysmon, and Splunk/Wazuh/Sentinel exports. Format detection and field normalization
+  are heuristic; unusual fields may need review.
+- **Explainable detection** — deterministic rules mapped to MITRE ATT&CK. Each verdict exposes
+  the signal or evidence that caused it; this is not black-box machine learning.
+- **Incident correlation** — links related events using entities such as IPs, actors, domains,
+  hashes, process GUIDs, logon IDs, and session IDs, then assigns P1–P3 priorities.
+- **Stateful sequences** — detects selected ordered behaviors such as failed logins followed by
+  success and execution, discovery followed by log clearing, and other multi-step patterns.
+- **Analyst workflow** — summary, timeline, investigation drawer, attack story, checklist,
+  blast-radius view, evidence graph, hunt workbench, and HTML/CSV/JSON exports.
+- **Custom detection rules** — add keywords or JavaScript-compatible regular expressions,
+  choose High/Medium/Low severity, test matches, and re-evaluate the loaded data.
+- **IOC controls** — import known-bad IPs/domains/URLs/hashes and known-good allow-list entries.
+- **YARA string-rule subset** — supports a limited string/regex syntax and simple conditions;
+  it is not a full YARA engine.
+- **Asset criticality** — set hostname/IP criticality from 1 to 10; the app can also make a rough
+  guess from recognizable asset names.
+- **Saved analyst preferences** — custom rules, block/allow lists, investigation memory, and
+  asset criticality persist in browser local storage. The loaded logs are not automatically
+  persisted there.
+- **Optional threat-intel enrichment** — manually pivot to OSINT sites or run the separate local
+  proxy to query selected public indicators.
+- **Optional AI Analyst** — bring your own Anthropic, OpenAI, or Google Gemini API key. On request,
+  it sends a redacted aggregate summary to the selected provider; AI does not set severity.
+- **Access control and case encryption** — admin/analyst codes, locked-copy export, and optional
+  AES-256-GCM encryption for saved cases.
 
 ## Quick start
 
-**Option A — just open it.** Download `index.html` and double-click it. It opens in your
-browser (works from `file://`, fully offline).
+**Option A — local/offline use.** Download `index.html` and open it in a current browser.
 
-**Option B — use the hosted link.** Visit the GitHub Pages URL above, click a sample, or
-upload your own log.
+**Option B — hosted demo.** Visit the [CloudLog demo](https://praharshkumar23.github.io/CloudLog/).
+Do not upload confidential production data to a public demo unless your organization's policy
+explicitly allows it.
 
-Then: load a log → read the **Summary** → open **Investigate** → click **🔎 Investigate**
-on an incident → click an IP to see all its events. That's the whole loop.
+Then: load a log → review **Summary** → open **Investigate** → inspect the incident evidence
+and timeline → pivot on related entities → verify the result against the raw event and source
+system. Export a report or case only after review.
+
+For custom rules, IOC lists, the YARA subset, asset criticality, case handling, and privacy details,
+follow the [step-by-step user guide](docs/USER-GUIDE.md).
 
 ## How it works
 
@@ -84,53 +98,67 @@ A two-layer engine:
 For large files the engine runs off the main thread in an inline **Web Worker** (with an
 automatic synchronous fallback), so the UI stays responsive.
 
-## Supported inputs (tested)
+## Supported input families and validation status
 
-Real AWS GuardDuty findings, Apache access & error logs, Zeek HTTP, OpenSSH/Linux syslog,
-a mobile app log, and multi-format SIEM datasets (Splunk/Wazuh/Sentinel/CSV) with MITRE
-labels. See [`docs/PROJECT-RECORD.md`](docs/PROJECT-RECORD.md) for the full validation log.
+The code includes parsers/normalizers for JSON, NDJSON, CSV/TSV, BSD/RFC5424 syslog, CEF,
+Apache/CLF, logfmt/key-value, classic PCAP/PCAP, AWS GuardDuty, Zeek, Windows/Sysmon, and
+common Splunk/Wazuh/Sentinel exports.
+
+**Supported does not mean production-validated.** The project record documents selected
+web/auth/operations log testing and a sample GuardDuty findings export. Windows/EDR/cloud
+source normalization has been exercised mainly with synthetic or lab-shaped data; independent,
+production-scale detection accuracy has not been established. See
+[`docs/PROJECT-RECORD.md`](docs/PROJECT-RECORD.md) and
+[`docs/DETECTION.md`](docs/DETECTION.md).
 
 ## Testing
 
-CloudLog ships with an automated test suite (run with Node):
+The repository ships these Node-based checks:
 
-- ~380 unit / format / coverage / OWASP checks + a **960-case attack corpus**
-- Per-rule regression (positive/negative per rule family)
-- Adversarial parser **fuzzing** (hundreds of malformed inputs, ReDoS baits)
-- **Web Worker parity** test (worker output must match the synchronous path)
+- `node build.js --check` — verifies that `index.html` is synchronized with modular `src/`.
+- `node tests/rule_regression.js index.html` — paired positive/negative checks across 14
+  rule families plus severity checks (31 assertions).
+- `node tests/worker_test.js index.html` — checks worker/synchronous execution parity.
+- `node tests/detection_smoke.js index.html` — smoke tests signatures, stateful sequences,
+  and benign input.
+- `node tests/accuracy_eval.js index.html path/to/labeled-data.json` — optional labeled-data
+  evaluation. The labeled reference dataset is not included in this repository.
 
-```bash
-node tests/rule_regression.js index.html   # per-rule regression
-node tests/worker_test.js index.html       # Web Worker parity
-```
-
-The broader battery (960-case corpus, fuzzing, format/OWASP suites) is described in
-[`docs/PROJECT-RECORD.md`](docs/PROJECT-RECORD.md).
-
-> Tests validate parsing/detection/worker logic in Node. The tool itself is browser-run;
-> behavior is verified for **consistency** — confirm UI interactions in a real browser.
+The broader project record describes historical internal test/fuzzing batteries. Not every
+historical harness or dataset is shipped in a fresh clone. Tests run in Node and do not replace
+browser verification.
 
 ## Security model (read this)
 
-CloudLog is a client-side file, so **the code is visible to anyone who has it** — this is
-true of every browser-based tool.
+CloudLog's core parsing and detection run in the browser. The optional integrations are different:
+they make network requests only when an analyst uses them.
 
-- **The login / lock screen is deterrence, not tamper-proof security.** It stops casual
-  and shared-machine access; a skilled person with the file can bypass a client-side lock.
-- **The case encryption is the real guarantee.** Saved `.clenc` cases use AES-256-GCM with
-  your access code; codes are stored only as SHA-256 hashes. Encrypted cases can't be read
-  without the code.
-- **For enforced access**, host CloudLog behind a real login rather than sharing the file.
+- **The browser lock is deterrence, not a security boundary.** Someone with the HTML file can
+  inspect or modify the client-side code and bypass the lock.
+- **Case encryption is separate.** Cases are saved as plain JSON unless access control is
+  configured and the session is unlocked during the protected save flow. Then `.clenc` files
+  use AES-256-GCM with a key derived from the access code.
+- **Access codes are stored locally as hashes.** This does not make the client-side application
+  tamper-proof.
+- **For enforced access**, host the application behind real server-side authentication and
+  authorization.
 
-See [SECURITY.md](SECURITY.md) for the full threat model, controls, and crypto details.
+See [SECURITY.md](SECURITY.md) and the
+[case and privacy guide](docs/USER-GUIDE.md#data-handling-and-privacy).
 
-In short: **lock = deterrence · encryption = real protection · host behind a login = enforced access.**
+In short: **client-side lock = deterrence · encrypted case = protected saved file · server login = enforced access.**
 
 ## Optional: threat-intel proxy
 
-A tiny zero-dependency Node proxy (`threat-proxy.js`) can add IP/domain reputation lookups
-without exposing API keys to the browser. Setup: [`THREAT-INTEL-SETUP.md`](THREAT-INTEL-SETUP.md).
-Without it, CloudLog runs fully offline on heuristics alone.
+A zero-dependency Node proxy (`threat-proxy.js`) can query supported reputation services
+without embedding provider API keys in the HTML. It sends selected public indicators only when
+you request enrichment and blocks private/internal IPs and hostnames.
+
+OSINT deep links are manual pivots, not automatic lookups. External providers receive the
+indicator you choose to look up. URLscan submissions can be public and may actively visit a URL;
+never submit internal URLs or sensitive links.
+
+Setup and provider details: [`THREAT-INTEL-SETUP.md`](THREAT-INTEL-SETUP.md).
 
 ## Deploy (GitHub Pages)
 
@@ -143,17 +171,20 @@ panel) and upload it as `index.html`.
 
 ## Honest limitations
 
-I'd rather you trust this because it's honest than oversell it:
-
-- It's a **heuristic** assistant. It catches common, known patterns and **will** have false
-  positives and false negatives on real-world data — like any heuristic tool.
-- The high test scores measure **consistency and coverage against known cases**, not
-  certified real-world accuracy (some tests use self-authored attack samples).
-- Correlation is heuristic; it's strongest when logs carry stable IDs (real Sysmon/EDR).
-- Without the optional proxy there is **no live threat intel** — verdicts are pattern-based.
-- The client-side lock is deterrence; only the encryption is a hard guarantee.
-
-It complements a SIEM/EDR — it does not replace one.
+- CloudLog uses **heuristic** detection and can produce false positives and false negatives.
+- Historical test figures come from lab/self-authored or selected sample data, not an independent
+  production benchmark. The reference labeled dataset is not committed, so those exact metrics
+  cannot be reproduced from a fresh clone without supplying it.
+- Correlation is heuristic and works best when logs contain stable identifiers such as process
+  GUIDs, logon IDs, or session IDs.
+- Windows/EDR/cloud source shapes have mostly been tested with synthetic or lab-shaped data;
+  GuardDuty validation used a sample export, not live AWS monitoring or continuous CloudTrail.
+- Without optional enrichment there is no bundled live threat feed; local detections use rules
+  and the information present in the loaded logs.
+- Optional threat-intel and AI functions make external requests when used. Review
+  [data handling](docs/USER-GUIDE.md#data-handling-and-privacy) before enabling them.
+- The client-side lock is deterrence; saved-case encryption protects the exported file only
+  when the protected save flow is enabled.
 
 ## Project structure
 
@@ -194,26 +225,39 @@ fits in our program* (CSF) to *how to defend against it* (D3FEND).
 
 ## Verification & CI
 
-CloudLog ships with a test suite and a GitHub Actions pipeline that runs on every push:
+The GitHub Actions workflow runs on pushes and pull requests:
 
-- **`build.js --check`** — the deployable `index.html` matches the modular `src/` byte-for-byte.
-- **`tests/rule_regression.js`** — every detection rule fires on a positive case and stays silent on a negative one.
-- **`tests/worker_test.js`** — the engine returns identical results on the main thread and in the Web Worker.
-- **`tests/detection_smoke.js`** — signatures + stateful sequences fire; benign input yields zero malicious verdicts.
-- **`tests/accuracy_eval.js`** — optional blind precision/recall measurement (needs a labeled dataset; skips cleanly without one).
+- `build.js --check` — verifies `index.html` matches modular `src/`.
+- `tests/rule_regression.js` — paired positive/negative detection checks.
+- `tests/worker_test.js` — worker/synchronous parity.
+- `tests/detection_smoke.js` — detection smoke tests, including stateful sequences.
+- `tests/accuracy_eval.js` — optional labeled-data evaluation; it skips successfully when the
+  dataset is absent. A green CI run therefore does **not** prove that accuracy was measured.
 
-See **[docs/DETECTION.md](docs/DETECTION.md)** for the detection architecture, framework mappings, and the measured
-**100% precision / 97.1% recall** blind-evaluation results with honest limitations.
+See [`docs/DETECTION.md`](docs/DETECTION.md) for detection design, metric definitions,
+and the limitations of the historical reference evaluation.
 
 ## How this was built
 
-CloudLog was designed, directed, and tested by me (**Praharsh**). I used **AI assistanceas a pair-programmer — writing and refining code, reviewing logic,
-stress-testing detections, and drafting documentation. The requirements, the security decisions, the testing against real logs, and every honesty call were mine, and I verified behavior against real datasets and the automated test suite rather than trusting generated output blindly. I note this openly because transparency about tooling is part of doing security work honestly.
+CloudLog was designed, directed, and tested by me (**Praharsh**). I used **AI assistance as a
+pair-programmer** for code drafting and refinement, logic review, test-case development, and
+documentation. I made the product and security decisions, reviewed the changes, and treated
+generated output as something to verify rather than trust blindly.
+
+## Documentation
+
+- [User guide](docs/USER-GUIDE.md) — analyst workflow, custom rules, IOC lists, YARA subset,
+  asset criticality, persistence, saved cases, and privacy.
+- [Detection design and evaluation](docs/DETECTION.md)
+- [Complete project record](docs/PROJECT-RECORD.md)
+- [Security model](SECURITY.md)
+- [Threat-intelligence proxy setup](THREAT-INTEL-SETUP.md)
+- [Example incident report](docs/example-incident-report.html)
+- [Project summary PDF](docs/CloudLog-Summary.pdf)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
+MIT — see [`LICENSE`](LICENSE).
 
 ## Beginner-Friendly Terms & Tool Boundaries
 
