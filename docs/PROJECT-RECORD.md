@@ -705,6 +705,7 @@ data.
 | `docs/DETECTION.md` | Detection architecture and evaluation caveats. |
 | `docs/PROJECT-RECORD.md` | Historical development, validation, bug, test, and roadmap record. |
 | `docs/USER-GUIDE.md` | Analyst workflow and configuration guide. |
+| `docs/ENGINEERING-REPORT.md` | Concise record of scope, tests, issues fixed, outcomes, and remaining validation gaps. |
 | `docs/CloudLog-Summary.pdf` | Project summary PDF. |
 | `docs/example-incident-report.html` | Example generated incident report. |
 | `CHANGELOG.md` and `LICENSE` | Release history and MIT license. |
