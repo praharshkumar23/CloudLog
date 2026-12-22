@@ -58,7 +58,10 @@ detection cache is invalidated so visible results are recalculated.
 **What it matches:** the rule searches the event's action text plus its raw event content. It is
 not a structured SIEM query language and does not support field-specific clauses, joins, or a
 Sigma-style condition engine. A keyword can match benign text, so test it against both suspicious
-and known-benign events before relying on it.
+and known-benign events before relying on it. Custom regexes are not protected by a reliable
+execution timeout or complexity limit; a pathological expression can stall processing. Prefer
+simple patterns you understand, and do not import regex rules from untrusted sources without
+reviewing them.
 
 ### Known-bad IOC blocklist
 
@@ -96,7 +99,7 @@ Example of the supported style:
 rule Example_Web_Shell {
   strings:
     $a = "eval(base64_decode" nocase
-    $b = /shell_exec\\s*\\(/i
+    $b = /shell_exec\s*\(/i
   condition:
     any of them
 }
