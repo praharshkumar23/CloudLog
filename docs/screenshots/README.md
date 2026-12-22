@@ -1,8 +1,8 @@
 # Screenshots
 
-Drop PNG/JPG screenshots here using these exact names so the main README renders them:
-
-## Screenshots
+The main repository README uses these four hosted preview images. They are GitHub attachment
+URLs rather than files committed under this folder, so there are no local `summary.png`,
+`investigate.png`, `hunt.png`, or `graph.png` files to download.
 
 | Summary — plain-English verdict | Investigate — ranked incidents |
 |---|---|
@@ -12,6 +12,5 @@ Drop PNG/JPG screenshots here using these exact names so the main README renders
 |---|---|
 | ![Hunt](https://github.com/user-attachments/assets/e8ad26be-d48f-4545-a521-d36c3decfc68) | ![Evidence graph](https://github.com/user-attachments/assets/94a38f3d-781f-4799-ab37-c5fda6eb916d) |
 
-Tips: use a dark-background window, ~1400px wide, and load one of the sample attack logs
-first so the screens show real detections. Optional: add `demo.gif` and reference it near
-the top of the README for a moving preview.
+For future screenshots, capture the app with representative sample data, avoid exposing real
+customer identifiers, and update the image links in both this file and the root README.
