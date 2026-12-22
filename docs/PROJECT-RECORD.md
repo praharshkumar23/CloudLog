@@ -1,7 +1,7 @@
 # CloudLog — Complete Project Record
 
 *A full account of what was built, what was tested, what was found broken, and what was fixed.*
-*Author/owner: Praharsh · Compiled: 2026-07-20*
+*Author/owner: Praharsh · Original project record compiled: 2026-07-20 · Repository documentation audit: 2026-12-22*
 
 ---
 
@@ -34,19 +34,19 @@ certified for accuracy.**
 
 ## 1. What CloudLog is
 
-**CloudLog is a local-first security-log triage and investigation tool.** It is a single
-self-contained `index.html` file (~260 KB) that runs entirely in the browser from `file://` —
-no server, no install, no accounts, no data leaving the machine.
+**CloudLog is a local-first security-log triage and investigation tool.** The self-contained
+`index.html` runs in the browser from `file://` with no application server or account required.
+Core parsing and detection are local. Optional threat-intel enrichment and AI explanations make
+explicit, user-triggered network requests; see the repository user guide for exactly what is sent.
 
-**The problem it addresses:** a SOC analyst investigating an incident normally jumps between
-many log formats and tools (Windows Event Logs, Sysmon, firewall, VPN, proxy, DNS, EDR,
-CloudTrail, Sentinel, Splunk, Wazuh, PCAP…), writing queries and manually correlating events.
-That takes hours.
+**The problem it addresses:** SOC analysts often work across different log formats and tools
+(Windows Event Logs, Sysmon, firewall, VPN, proxy, DNS, EDR, cloud audit exports, Sentinel,
+Splunk, Wazuh, PCAP…), then manually normalize and correlate events.
 
-**What CloudLog does:** you drop in a log, and it auto-detects the format, normalizes it,
-classifies each event, detects known attack techniques, correlates related events into a small
-number of incidents, explains each one with evidence and suggested next steps, and visualizes
-the attack. The goal is **hours → minutes**, and to make any log understandable to any analyst.
+**What CloudLog does:** an analyst loads supported files; the app parses and normalizes events,
+applies local heuristic detections, correlates related activity, and presents evidence and suggested
+next steps. It can shorten the first review, but it does not make every log understandable or replace
+source-system investigation.
 
 **Positioning (important):** CloudLog is an **investigation assistant, not a replacement** for a
 SIEM, EDR, or analyst. It does deterministic **heuristic** triage — the analyst always makes the
@@ -205,8 +205,8 @@ real attacks surfaced the attacks and attacking IPs.** This independent test fou
 
 ### 5.6 Cross-validation against a real GuardDuty log + Splunk project
 
-Validated CloudLog against an independent 2,000-finding AWS GuardDuty log (from the
-`AWS-GuardDuty-Log-Analysis-using-Splunk` GitHub repo), using GuardDuty's own `type` and numeric
+Validated CloudLog against a 2,000-finding **sample GuardDuty export** associated with the
+`AWS-GuardDuty-Log-Analysis-using-Splunk` project, using GuardDuty's own `type` and numeric
 `severity` as ground truth, and cross-checking the repo's Splunk (SPL) analysis:
 
 - **Attacker-IP extraction:** CloudLog pulled the exact same source IP as the Splunk field
@@ -636,25 +636,38 @@ never live-browser tested** — this constraint is stated honestly throughout.
 
 ---
 
-## 9. Current metrics (state today)
+## 9. Current metrics and what can be reproduced
 
-**These are coverage/consistency figures on self-authored or clean data — not real-world accuracy
-(see §0).**
+**The figures below are coverage/consistency results on self-authored, lab, or selected sample data.
+They are not real-world accuracy measurements (see §0 and §10).**
 
-- Labeled lab data: 100% catch, 0% false positives, ~81% MITRE family mapping —
-  *on clean, well-labeled data the tool was partly tuned against; this is a ceiling.*
-- OWASP payload corpus: 99.2% — *payloads and signatures written by the same author (circular).*
-- Attack × evasion mega corpus: 100% (960/960), 0 FP on benign — *self-authored corpus.*
-- Real benign logs (GitHub): ~100% Info — *only 5 datasets, mostly web/auth/ops.*
-- Real attack logs (GitHub): brute force and attacker IPs surfaced — *semi-independent; still
-  revealed 2 bugs, which were fixed.*
-- Test suite: ~383 checks across 10 batteries, 0 failures — *regression coverage, not accuracy.*
+- Labeled lab reference corpus: historically recorded at 100% precision / 97.1% recall in the
+  separate evaluation described in [DETECTION.md](DETECTION.md). That dataset is not committed,
+  so those exact figures cannot be reproduced from a fresh clone.
+- OWASP payload corpus: 99.2% in the recorded test battery — payloads and signatures were authored
+  by the same person; this is coverage evidence, not an independent benchmark.
+- Attack × evasion mega corpus: 960/960 in the recorded self-authored corpus. That corpus is not
+  included in the current repository.
+- Selected real web/auth/operations logs exposed extraction and false-positive bugs; the fixes are
+  documented in §6. Windows/EDR/cloud shapes remain primarily synthetic/lab-tested.
+- GuardDuty validation used a sample export. It demonstrated field extraction and taxonomy mapping,
+  not live AWS ingestion, production accuracy, or continuous CloudTrail monitoring.
 
-**What is genuinely established:** consistent behavior, fixed known bugs, no alert-flood on tested
-benign logs. **What is NOT established:** real-world precision/recall on independent, labeled,
-production-scale data.
+### Checks available in a fresh clone
 
----
+The committed CI workflow runs `build.js --check`, `tests/rule_regression.js`,
+`tests/worker_test.js`, and `tests/detection_smoke.js`. It also runs
+`tests/accuracy_eval.js`, but that script skips if `dataset/labeled.json` is absent. The shipped
+scripts are useful regression checks; they do not certify real-world detection accuracy.
+
+The project record also describes historical internal test batteries (including parser fuzzing and
+a 960-case corpus). Those reports are retained as engineering history, but not all corresponding
+harnesses or datasets are distributed in this repository.
+
+**What is genuinely established:** deterministic behavior on tested inputs, regression coverage
+for selected rules and worker parity, and fixes for known issues found during limited log testing.
+**What is NOT established:** real-world precision/recall on independent, labeled, production-scale
+data.
 
 ## 10. Honest limitations
 
@@ -675,31 +688,51 @@ production-scale data.
 
 ---
 
-## 11. Files delivered
+## 11. Files in the current repository
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
-| `index.html` | The tool — single self-contained file, runs from `file://`. |
-| `threat-proxy.js` | Optional zero-dependency Node threat-intel proxy. |
-| `rule_regression.js` | Per-rule positive/negative regression harness (run in Node). |
-| `THREAT-INTEL-SETUP.md` | Setup instructions for the proxy. |
-| `README.md` | Hiring-manager-facing overview with honest caveats. |
-| `incident-report-apache-FIXED.html` | Example corrected incident report. |
-| `CloudLog-Project-Record.md` | This document. |
-
----
+| `index.html` | Self-contained browser app and deployable GitHub Pages entry point. |
+| `src/` | Modular JavaScript source used to assemble the app. |
+| `build.js` and `build/` | Build script, template, and module manifest. |
+| `tests/rule_regression.js` | Paired positive/negative per-rule regression checks. |
+| `tests/worker_test.js` | Web Worker parity checks. |
+| `tests/detection_smoke.js` | Detection smoke checks. |
+| `tests/accuracy_eval.js` | Optional labeled-data evaluation; needs a dataset not included in the repo. |
+| `threat-proxy.js` | Optional local threat-intelligence proxy. |
+| `THREAT-INTEL-SETUP.md` | Proxy setup, provider keys, and data-handling notes. |
+| `SECURITY.md` | Threat model, controls, cryptography, limitations, and reporting. |
+| `docs/DETECTION.md` | Detection architecture and evaluation caveats. |
+| `docs/PROJECT-RECORD.md` | Historical development, validation, bug, test, and roadmap record. |
+| `docs/USER-GUIDE.md` | Analyst workflow and configuration guide. |
+| `docs/CloudLog-Summary.pdf` | Project summary PDF. |
+| `docs/example-incident-report.html` | Example generated incident report. |
+| `CHANGELOG.md` and `LICENSE` | Release history and MIT license. |
 
 ## 12. What's next (roadmap)
 
-1. **Behavioral / stateful detection** — the real frontier: access-control, IDOR, and multi-step
-   business-logic attacks that signatures can't see.
-2. **Real Windows / EDR / cloud logs** — test and harden field extraction on formats not yet
-   exercised with real data.
-3. **Browser verification** — confirm every tab renders and behaves correctly in a real browser.
-4. **Expand the adversarial corpus** toward more CVEs and encoding variants, and keep the loop green.
-5. **Tune on one genuinely messy production log** — the test clean lab data can't provide.
+1. **Browser verification** — validate every tab, upload path, export, case workflow, and optional
+   integration in supported browsers. Node checks do not prove browser UX or rendering.
+2. **Real Windows / EDR / cloud logs** — test parsers and field mappings against authorized,
+   representative datasets. Current Windows/EDR/cloud coverage is mostly synthetic or lab-shaped.
+3. **Independent labeled evaluation** — publish a reproducible test methodology and a dataset that
+   can be shared safely, or document a trusted external benchmark. Do not treat self-authored
+   corpus scores as production accuracy.
+4. **Business-logic and access-control coverage** — continue exploring event patterns that can
+   provide useful evidence for IDOR and authorization abuse; raw payload signatures alone cannot
+   establish application-level impact.
+5. **Large and messy log validation** — test with authorized data that includes timestamp gaps,
+   schema variation, noisy service accounts, and benign scanners; document false positives and
+   false negatives rather than hiding them.
 
 ---
 
-*CloudLog performs heuristic triage to help an analyst investigate faster. It does not replace a
-SIEM, EDR, or human judgment. Always verify against source systems before acting.*
+## 13. Repository documentation refresh — 2026-12-22
+
+This refresh aligns the public documentation with the current repository layout and implemented
+controls. It fixes stale screenshot references and deployment wording, documents analyst
+customization and data flows, and separates committed CI checks from historical test batteries
+whose datasets or harnesses are not distributed.
+
+The refresh is documentation-only: application source files and the generated `index.html`
+were not changed. The source/build relationship remains enforced by the existing CI workflow.
