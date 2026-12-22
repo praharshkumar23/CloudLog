@@ -1,8 +1,8 @@
-# Detection capabilities & accuracy
+# Detection capabilities, evaluation, and limits
 
-This document is for a reviewer who wants to understand *what CloudLog detects, how, and how well* —
-without reading 6,000 lines of source. Every number here is produced by a script in `tests/` so it is
-reproducible, not asserted.
+This document explains *what CloudLog detects, how findings are produced, and what the available
+tests do and do not establish*. The repository includes reproducible Node test scripts, but the
+historical labeled dataset used for the reference precision/recall figures is not committed here.
 
 ## How detection works — three layers
 
@@ -55,9 +55,10 @@ verdict CloudLog gives is **explainable**, which is how you verify it:
    produced it (e.g. *hard indicator 'mimikatz'*, *high-severity payload signature: SQL Injection*,
    *the source rated it Critical*, *matches your known-bad IOC list*, or *no indicators matched*).
    Hovering any severity badge shows the same reason.
-2. **Check that reason against the raw event** shown underneath. If the evidence is real, the verdict
-   is right. If it isn't (a benign scanner, a false keyword hit), mark the incident **False Positive** in
-   Investigate or add an **allow-list** entry — the tool learns and re-evaluates.
+2. **Check the reason against the raw event and surrounding context.** A matched string or imported
+   IOC explains why a rule fired; it does not, by itself, prove malicious intent or successful
+   compromise. If activity is known-good, mark the incident **False Positive** or add a carefully
+   scoped allow-list entry. The tool recalculates local verdicts.
 3. **Spot-check the boundaries**: a handful of *malicious*, a handful of *info*. In practice this is how
    an analyst calibrates any detection tool on a new log source in minutes.
 4. If you *do* have labeled data (even a small hand-labeled sample), `tests/accuracy_eval.js` will
@@ -82,35 +83,57 @@ Open 🔎 on any incident and the drawer is laid out in the order an investigato
 7. **Copy IOCs** — every external IP, domain and hash in one click, ready for a blocklist.
 8. **Events** — every underlying event, each clickable for full detail and its own "why this verdict".
 
-## Measured accuracy (blind evaluation)
+## Historical reference evaluation (lab dataset; not bundled)
 
-`tests/accuracy_eval.js` runs a **blind** test: it strips the ground-truth labels (`severity`,
-`mitre_technique`, `lab_attack`) from a labeled dataset before feeding events to CloudLog, so the tool
-cannot cheat, then scores its verdicts against the held-out labels.
+The project record documents a reference evaluation on a labeled SOC-lab corpus
+(1,980 events, 23 ATT&CK techniques):
 
-On the reference SOC-lab corpus (1,980 events, 23 ATT&CK techniques):
-
-| Metric | Value |
-| --- | --- |
+| Metric | Recorded result |
+| --- | ---: |
 | Precision | **100%** |
 | Recall | **97.1%** |
 | F1 | **98.5%** |
-| False-positive rate (on benign events) | **0%** |
+| False-positive rate on the benign subset | **0%** |
 
-**How to reproduce:** provide a labeled dataset at `./dataset/labeled.json` (fields `severity`,
-`mitre_technique`, `lab_attack`) and run `node tests/accuracy_eval.js index.html`. Without a dataset
-the script skips cleanly.
+These are **historical, dataset-specific results**, not a claim of production accuracy. The labeled
+dataset is not included in this repository, so a fresh clone cannot reproduce these exact numbers
+unless the same dataset is supplied. The corpus was lab-authored/tuned and is not an independent
+production benchmark.
+
+### What the committed evaluation script actually measures
+
+`tests/accuracy_eval.js` removes the ground-truth fields (`severity`, `mitre_technique`,
+`lab_attack`) before parsing. It then classifies each event as caught/not caught using
+`severityOf()` or an individual `MITRE_RULES.match` function, and compares that binary result
+with the labeled event severity. It reports precision, recall, F1, false-positive rate, and
+per-technique recall.
+
+This is an event-level binary evaluation of the script's detection path. It does **not** score the
+full incident-correlation output, every stateful sequence, custom rules, YARA rules, or the complete
+analyst workflow. It also does not establish performance on independent production data.
+
+**Run it with your own labeled data:**
+
+```bash
+node tests/accuracy_eval.js index.html path/to/labeled-data.json
+```
+
+The expected fields are `severity`, `mitre_technique`, and optionally `lab_attack`. The script
+skips cleanly when the dataset is absent; the CI accuracy step therefore may be a skip, not a
+measurement.
 
 ### Honest limitations
 
-- This is measured on a **self-labeled lab corpus** — it demonstrates method and internal consistency,
-  and a real recall improvement, not certified real-world accuracy.
-- The remaining ~3% of misses are mostly **C2 over port 443** (indistinguishable from normal HTTPS
-  without threat intel or beaconing analysis) and a few **contextual events** (plain RDP login,
-  Kerberoasting) that are deliberately *not* flagged by type alone — doing so would trade away the 100%
-  precision for false positives. That restraint is intentional.
-- CloudLog is a **heuristic triage assistant**, not a SIEM: no real-time streaming, no bundled threat
-  feed, single-file and stateless by design.
+- The reference corpus is lab data and is not shipped. Treat its figures as historical results,
+  not an independently verified benchmark.
+- Real logs previously tested include a limited set of web/auth/operations datasets. The project
+  record reports false positives and extraction gaps discovered during that testing; see the bug log.
+- Windows/EDR/cloud normalization has mainly been exercised with synthetic or lab-shaped data.
+  GuardDuty work used a sample findings export, not a live AWS deployment or continuous CloudTrail feed.
+- Correlation and stateful detection are heuristic. They can miss activity when fields, timestamps,
+  or identifiers are absent or inconsistent.
+- CloudLog is a triage assistant, not a SIEM: no continuous ingestion, alert transport, or bundled
+  live threat feed is provided.
 
 ## What the CI proves on every push
 
@@ -121,4 +144,6 @@ The `CI` workflow runs on every push and pull request:
 - `worker_test.js` — the engine returns identical results on the main thread and in the Web Worker (7 checks).
 - `detection_smoke.js` — signatures and stateful sequences fire; benign input produces zero malicious verdicts.
 
-A green badge means all of the above passed on the current commit.
+A green badge means the listed CI steps completed successfully. Because the labeled dataset is not
+bundled, the optional accuracy step can complete by skipping; a green badge alone does not prove
+that precision/recall was measured on that run.
