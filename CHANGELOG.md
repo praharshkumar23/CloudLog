@@ -9,7 +9,8 @@ All notable changes to CloudLog are recorded here.
   AI/threat-intel features make user-triggered external requests.
 - Documented custom rules, IOC block/allow lists, the YARA subset, asset criticality,
   preference persistence, import/export boundaries, and saved-case behavior.
-- Added a step-by-step analyst user guide and documentation index.
+- Added a step-by-step analyst user guide, engineering/investigation report, and documentation index.
+- Corrected the security note on custom regexes: syntax validation is not a ReDoS timeout or sandbox.
 - Clarified which test scripts are shipped and run in CI, which historical test batteries are not
   distributed, and why the optional accuracy step can skip without a labeled dataset.
 - Documentation-only update; no application behavior or detection rules changed.
