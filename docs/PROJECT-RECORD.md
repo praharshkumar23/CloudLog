@@ -607,32 +607,41 @@ transparent so the analyst can tune it or fix mistakes.
 
 ---
 
-## 8. Testing infrastructure (the loop)
+## 8. Testing infrastructure and historical test record
 
-A Node harness (`checkloop.js`) runs **10 batteries, ~383 assertions**, on every change:
+During development, an internal Node harness (`checkloop.js`) was used for a series of test
+batteries. **That harness is not present in the current public repository**, so these historical
+results cannot be rerun from a fresh clone using the files currently published here.
 
-| Battery | Checks | Covers |
-|---|---|---|
+| Historical battery | Recorded checks | What it covered |
+|---|---:|---|
 | base | 121 | core parsing, classification, detection |
 | strict v2 | 172 | NaN/self-loop/coherence/range invariants |
 | edge v3 | 8 | empty/malformed input, EDR sample, dedup |
-| pcap v4 | 11 | beacon/DGA/exfil/UA detection, benign safe |
-| siem v5 | 22 | 4-format parse/mapping/consistency |
-| coverage v6 | 15 | 34 event-type → technique mapping |
-| owasp v7 | 18 | OWASP corpus catch + benign FP guard |
-| evasion v8 | 2 | encoding evasion + benign-decode FP guard |
+| pcap v4 | 11 | beacon/DGA/exfil/UA detection, benign-safe checks |
+| siem v5 | 22 | four-format parsing/mapping/consistency |
+| coverage v6 | 15 | event-type to technique mapping |
+| owasp v7 | 18 | OWASP corpus catch and benign false-positive guard |
+| evasion v8 | 2 | encoding evasion and benign-decode guard |
 | behavioral v9 | 13 | logic/CVE/behavioral patterns |
-| mega v10 | 1 | 960-case attack × evasion corpus ≥ 95% |
-| review v11 | 22 | verified external-review fixes (null-byte, IPv6 ×2, epoch string+number, FILETIME, action taxonomy, Linux LOLBins) |
-| fuzz v12 | 2 | 21 adversarial inputs — parser must never throw / must return an array |
+| mega v10 | 1 | 960-case attack/evasion corpus threshold |
+| review v11 | 22 | null-byte, IPv6, epoch, FILETIME, action-taxonomy, and Linux LOLBin regressions |
+| fuzz v12 | 2 | malformed/adversarial parser inputs |
 
-A separate **per-rule regression harness** (`rule_regression.js`, 31 checks) runs 14 rule families
-with paired positive (must-fire) and negative (must-stay-quiet) samples plus severity checks.
+The original development record reported these historical batteries passing at the time they were
+run. They should be read as engineering history, not as tests included in every current CI run.
 
-**Current status: all batteries pass, 0 failures; mega corpus 960/960 = 100%; per-rule harness 31/31; parser fuzz clean.**
+The current repository does include a **per-rule regression harness** (`tests/rule_regression.js`,
+31 assertions) across 14 rule families, with paired positive/negative cases and severity checks.
+It also includes `tests/worker_test.js` (seven parity checks), `tests/detection_smoke.js`, and
+`build.js --check`; the workflow is listed in [the committed CI file](../.github/workflows/ci.yml).
 
-Every change is verified in Node (syntax + functional) before delivery. **All work is Node-verified,
-never live-browser tested** — this constraint is stated honestly throughout.
+The separate historical corpus/fuzz harnesses and their datasets are not all distributed here.
+The committed optional accuracy evaluator also skips if no labeled dataset is supplied; a green CI
+run is not a substitute for an independent accuracy evaluation.
+
+The development and test work recorded here was Node-verified. **Live-browser verification remains
+open** for rendering, accessibility, browser-specific behavior, and end-to-end interaction testing.
 
 ---
 
