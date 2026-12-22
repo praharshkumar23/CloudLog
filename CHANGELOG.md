@@ -2,6 +2,18 @@
 
 All notable changes to CloudLog are recorded here.
 
+## [Unreleased] — documentation and clarity
+
+- Fixed README screenshot links to use the existing hosted preview images.
+- Updated the live-demo reference and clarified that core analysis is local while optional
+  AI/threat-intel features make user-triggered external requests.
+- Documented custom rules, IOC block/allow lists, the YARA subset, asset criticality,
+  preference persistence, import/export boundaries, and saved-case behavior.
+- Added a step-by-step analyst user guide and documentation index.
+- Clarified which test scripts are shipped and run in CI, which historical test batteries are not
+  distributed, and why the optional accuracy step can skip without a labeled dataset.
+- Documentation-only update; no application behavior or detection rules changed.
+
 ## [1.0.0]
 Initial public release.
 
