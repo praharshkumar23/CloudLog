@@ -6,7 +6,8 @@ Start here depending on what you need:
 |---|---|
 | [User guide](USER-GUIDE.md) | How to use the app, tune custom rules, import IOCs, use the YARA subset, set asset criticality, save cases, and understand data handling. |
 | [Detection design and evaluation](DETECTION.md) | Detection layers, fidelity vs severity, incident investigation, test definitions, and limitations of the recorded metrics. |
-| [Complete project record](PROJECT-RECORD.md) | Development history, validation journey, bugs found and fixed, test history, current limitations, and roadmap. |
+| [Engineering and investigation report](ENGINEERING-REPORT.md) | Project scope, analyst workflow, test evidence, bugs found and fixed, outcomes, and open validation gaps. |
+| [Complete project record](PROJECT-RECORD.md) | Detailed development history, validation journey, bug log, internal test history, limitations, and roadmap. |
 | [Project summary PDF](CloudLog-Summary.pdf) | Short-form project overview. |
 | [Example incident report](example-incident-report.html) | Example HTML report generated from an investigation. |
 | [Screenshot notes](screenshots/README.md) | Current preview-image references and screenshot guidance. |
