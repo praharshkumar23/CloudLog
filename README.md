@@ -54,7 +54,8 @@ and business context.
 - **Analyst workflow** — summary, timeline, investigation drawer, attack story, checklist,
   blast-radius view, evidence graph, hunt workbench, and HTML/CSV/JSON exports.
 - **Custom detection rules** — add keywords or JavaScript-compatible regular expressions,
-  choose High/Medium/Low severity, test matches, and re-evaluate the loaded data.
+  choose High/Medium/Low severity, test matches, and re-evaluate the loaded data. User regexes
+  are not time-bounded; use simple, trusted patterns (see the [security notes](SECURITY.md)).
 - **IOC controls** — import known-bad IPs/domains/URLs/hashes and known-good allow-list entries.
 - **YARA string-rule subset** — supports a limited string/regex syntax and simple conditions;
   it is not a full YARA engine.
@@ -248,6 +249,8 @@ generated output as something to verify rather than trust blindly.
 
 - [User guide](docs/USER-GUIDE.md) — analyst workflow, custom rules, IOC lists, YARA subset,
   asset criticality, persistence, saved cases, and privacy.
+- [Engineering and investigation report](docs/ENGINEERING-REPORT.md) — what was built, test
+  evidence, defects found and fixed, outcomes, and remaining gaps.
 - [Detection design and evaluation](docs/DETECTION.md)
 - [Complete project record](docs/PROJECT-RECORD.md)
 - [Security model](SECURITY.md)
