@@ -24,6 +24,8 @@
 
 </div>
 
+<!-- stats: {"rules":89,"techniques":38,"tests":18,"ciSteps":19,"proven":24} -->
+
 ---
 
 ## At a glance
