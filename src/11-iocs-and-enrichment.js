@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 11-iocs-and-enrichment.js
  * IP/CIDR/TLD classification, IOC extraction, safe enrichment links.
+ *
+ * In plain English: Pulls indicators (IPs, domains, hashes) out of events, classifies IPs (public/private/scanner), and builds the lookup links.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function ipToLong(ip) { var p = ip.split("."); if (p.length !== 4) return null; var n = 0; for (var i = 0; i < 4; i++) { var o = +p[i]; if (isNaN(o) || o < 0 || o > 255) return null; n = n * 256 + o; } return n >>> 0; }
@@ -60,10 +62,20 @@ function extractIocs(ev) {
     if (groups < 2 && v !== "::1") return;
     add(out.ips, v);
   });  // IPv6 IOC extraction
-  (text.match(RE.url) || []).forEach(function (v) { add(out.urls, v); });
+  // Per-token matching with length caps: the email/domain classes accept almost every character, so a
+  // whole-text scan on a long pathological string backtracks quadratically (a 60k-char field cost ~6 s).
+  // A real email is <=254 chars, a domain <=253, a URL <=2048 — anything longer in one token is not an IOC.
+  var tokens = text.split(/[\s"'<>()\[\]{},;|\\]+/);
+  var tokU = [], tokE = [], tokD = [];
+  for (var ti = 0; ti < tokens.length; ti++) { var tk = tokens[ti], tl = tk.length; if (!tl) continue;
+    if (tl <= 2048 && tk.indexOf("http") >= 0) tokU.push(tk);
+    if (tl <= 254 && tk.indexOf("@") > 0) tokE.push(tk);
+    if (tl <= 253 && tk.indexOf(".") > 0) tokD.push(tk); }
+  tokU.forEach(function (tk) { (tk.match(RE.url) || []).forEach(function (v) { add(out.urls, v); }); });
   (text.match(RE.hash) || []).forEach(function (v) { if (hashType(v)) add(out.hashes, v); });
-  (text.match(RE.email) || []).forEach(function (v) { add(out.emails, v.toLowerCase()); });
-  (text.match(RE.domain) || []).forEach(function (v) {
+  tokE.forEach(function (tk) { (tk.match(RE.email) || []).forEach(function (v) { add(out.emails, v.toLowerCase()); }); });
+  var domHits = []; tokD.forEach(function (tk) { (tk.match(RE.domain) || []).forEach(function (v) { domHits.push(v); }); });
+  domHits.forEach(function (v) {
     if (/\d+\.\d+\.\d+\.\d+/.test(v)) return;                 // not an IP
     if (FILE_EXTx.test(v)) return;                            // "app.js", "style.css" -> not a domain
     var tld = (v.split(".").pop() || "").toLowerCase();
@@ -142,6 +154,15 @@ function enrichmentLinks(type, v) {
 /* ---------- automatic attack-chain correlation ----------
    Link two events if they share a STRONG indicator (public IP, actor, hash,
    domain) within `windowMs`. Connected components => incident chains.        */
+
+
+
+
+
+
+
+
+
 
 
 

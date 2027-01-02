@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 09-tabs-and-fileio.js
  * Tab switching, file upload, filtering, downloads, settings-modal wiring.
+ *
+ * In plain English: Tab switching, file upload (with the size guard), and exporting results.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function switchToTab(name) {
@@ -28,6 +30,7 @@ function showUploadError(msg) {
   el.classList.remove("hidden");
 }
 
+var EXPORT_HINT = "Supported: JSON/NDJSON, CSV/TSV, syslog, CEF, Apache, Windows .evtx, Sysmon, GuardDuty, Zeek, Splunk/Wazuh/Sentinel exports, PCAP. Need help getting logs out of a system? Open Settings \u2192 \u201cHow to export your logs\u201d.";
 function loadFile(file) {
   showUploadError("");
   var name = (file.name || "").toLowerCase();
@@ -41,12 +44,26 @@ function loadFile(file) {
     : "Generic";
 
   var isPcap = /\.(pcap|pcapng|cap)$/i.test(name);
+  var isEvtx = /\.evtx?$/i.test(name);
   var reader = new FileReader();
   reader.onerror = function(){
     showUploadError("Could not read the file. Please try again or check the file is not corrupted.");
   };
   reader.onload = function(e){
     try {
+      // Windows .evtx (binary): parse in the browser to flat JSON events, then run the normal pipeline so the
+      // Windows normalizer (Event ID mapping, actor/host extraction) applies exactly as it does for exported JSON.
+      var _buf = e.target.result;
+      var looksEvtx = isEvtx || (_buf instanceof ArrayBuffer && _buf.byteLength > 8 && String.fromCharCode.apply(null, new Uint8Array(_buf, 0, 7)) === "ElfFile");
+      if (looksEvtx && _buf instanceof ArrayBuffer) {
+        var ev = parseEvtx(_buf);
+        if (ev.err) { showUploadError("Could not read this .evtx: " + ev.err + " " + EXPORT_HINT); return; }
+        if (!ev.events.length) { showUploadError("This .evtx was read but contains no readable events (" + ev.chunks + " chunk(s), " + ev.skipped + " unreadable record(s))."); return; }
+        var evText = JSON.stringify(ev.events);
+        state.source = "Windows"; state.logs = parseAnyLog(evText, "Windows"); __autoEnrichSig = null;
+        setStatus("Parsed " + ev.events.length + " Windows events from .evtx" + (ev.skipped ? " (" + ev.skipped + " unreadable record(s) skipped)" : "") + ".", false);
+        resetViewState(); applyFilter(); switchToSummaryTab(); return;
+      }
       if (isPcap) {
         var res = parsePcap(e.target.result);
         if (res.err) { showUploadError(res.err); return; }
@@ -62,13 +79,13 @@ function loadFile(file) {
           window.__analyzeAsync(_text, source, function(logs){
             state.logs = logs; __autoEnrichSig = null; resetViewState();
             if (_t0) { try { _t0.removeAttribute("data-busy"); } catch(e){} }
-            if (!state.logs.length) showUploadError("The file was read but no events could be extracted. Check that it contains an array of log objects.");
+            if (!state.logs.length) showUploadError("The file was read but no events could be extracted \u2014 the format wasn\u2019t recognized. " + EXPORT_HINT);
             applyFilter(); switchToSummaryTab();
           });
           return;   // async path renders in the callback
         }
         state.logs = parseAnyLog(_text, source); __autoEnrichSig = null; resetViewState();
-        if (!state.logs.length) showUploadError("The file was read but no events could be extracted. Check that it contains an array of log objects.");
+        if (!state.logs.length) showUploadError("The file was read but no events could be extracted \u2014 the format wasn\u2019t recognized. " + EXPORT_HINT);
       }
       applyFilter();
       switchToSummaryTab();
@@ -76,7 +93,10 @@ function loadFile(file) {
       showUploadError("Something went wrong while analyzing this file: " + err.message);
     }
   };
-  if (isPcap) reader.readAsArrayBuffer(file); else reader.readAsText(file);
+  var MB=file.size/1048576;
+  if (MB>250){ setStatus("File is "+Math.round(MB)+" MB \u2014 too large for the browser engine (limit 250 MB). Split the log or filter it first.", true); return; }
+  if (MB>60 && !confirm("This file is "+Math.round(MB)+" MB. Large files can take a while and use a lot of memory. Continue?")) { setStatus("Load cancelled.", false); return; }
+  if (isPcap || isEvtx) reader.readAsArrayBuffer(file); else reader.readAsText(file);
 }
 
 function applyFilter() {
@@ -140,6 +160,15 @@ document.getElementById("exportCsv").onclick = function(){
    Design rule for a privacy tool: nothing leaves the browser unless the user
    explicitly opts in, provides their own key, and can see the redacted payload.
    ========================================================================== */
+
+
+
+
+
+
+
+
+
 
 
 

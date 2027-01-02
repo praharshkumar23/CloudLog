@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 08-hunt.js
  * The Hunt workbench: filters, presets, breakdowns, export.
+ *
+ * In plain English: The Hunt tab — filtering and the one-click preset searches analysts use to slice the data.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function huntGV(id){ var e=document.getElementById(id); return e?String(e.value||""):""; }
@@ -68,7 +70,7 @@ function huntDownload(kind){
   var data,mime,ext;
   if(kind==="json"){ data=JSON.stringify(m.map(row),null,2); mime="application/json"; ext="json"; }
   else { var cols=["time","severity","event_id","event_type","actor","ip","action","source"];
-    var esc2=function(s){s=String(s==null?"":s).replace(/"/g,'""'); return /[",\n]/.test(s)?'"'+s+'"':s;};
+    var esc2 = esc;   // single escaper everywhere (quotes included)
     data=cols.join(",")+"\n"+m.map(function(r){var o=row(r);return cols.map(function(c){return esc2(o[c]);}).join(",");}).join("\n"); mime="text/csv"; ext="csv"; }
   try{ var blob=new Blob([data],{type:mime}), url=URL.createObjectURL(blob), a=document.createElement("a"); a.href=url; a.download="cloudlog-hunt."+ext; document.body.appendChild(a); a.click(); setTimeout(function(){URL.revokeObjectURL(url);a.remove();},100); }catch(e){}
 }
@@ -166,6 +168,15 @@ function renderHunt(){
     else if(e.key==="c") huntClearAll();
   });
 })();
+
+
+
+
+
+
+
+
+
 
 
 

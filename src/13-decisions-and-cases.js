@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 13-decisions-and-cases.js
  * Scenario recognition, decision cards, case management, renderInvestigate, save/load.
+ *
+ * In plain English: Scenario recognition ('this looks like ransomware'), the P1–P3 priority/risk scoring, and saving/loading encrypted cases.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function sequenceSignals(chain){
@@ -26,6 +28,18 @@ function sequenceSignals(chain){
 
 function recognizeScenario(chain, blob, stages, f) {
   var cands = [];
+  var _evs = chain.events || [], _gdt = {};
+  if (_evs.length && _evs.every(function (e) { return e.source === "GuardDuty"; })) {
+    _evs.forEach(function (e) { _gdt[String(e.action)] = 1; });
+    var _t = Object.keys(_gdt);
+    if (_t.length === 1) {
+      var _pre = _t[0].split(/[:\/]/)[0].toLowerCase();
+      var _nm = { backdoor: "Malware / C2 Activity", trojan: "Malware / C2 Activity", cryptocurrency: "Cryptomining on cloud resources",
+                  recon: "Reconnaissance / Scanning", unauthorizedaccess: "Unauthorized access attempts", privilegeescalation: "Cloud privilege escalation",
+                  persistence: "Cloud persistence", impact: "Resource abuse / impact", s3: "Data exposure (S3)", iamuser: "Suspicious IAM activity" }[_pre] || "GuardDuty finding group";
+      return { name: _nm, confidence: 90, note: _evs.length + " \u00d7 " + _t[0] + (_evs.length > 1 ? " (one finding group across " + _evs.length + " resources)" : "") };
+    }
+  }
   var failLogin = /fail(ed)?\s*log|4625|invalid (user|password)|auth.*fail/.test(blob);
   var okLogin = /4624|logon success|login success|authenticated|\bsignin\b/.test(blob);
   var mfa = /mfa|multi-?factor|otp|password (change|reset)|new device/.test(blob);
@@ -93,22 +107,34 @@ function decisionCard(chain) {
   var blob = evs.map(function (e) { return (e.action||"") + " " + rawStr(e); }).join(" ").toLowerCase();
   var stages = chain.stages || [];
   var hasPriv = stages.some(function (s) { return /privilege|persistence/i.test(s); });
-  var hasCred = /lsass|mimikatz|sekurlsa|secretsdump|ntds\.dit|hashdump|credential dump|dumping cred|procdump.*lsass|comsvcs.*minidump/.test(blob);
-  var hasMalware = /malware|trojan|ransom|backdoor|\bc2\b|exploit/.test(blob);
+  var vblob = evs.map(verdictText).join(" ");
+  var hasCred = /lsass|mimikatz|sekurlsa|secretsdump|ntds\.dit|hashdump|credential dump|dumping cred|procdump.*lsass|comsvcs.*minidump/.test(vblob);
+  var hasMalware = /malware|trojan|ransom|backdoor|\bc2\b|exploit/.test(vblob);
+  var statusOf = function (e) { var f = flatOf(e); var v = +(f.status || f.status_code || f.statuscode || f.sc_status || f.response_code || 0); return isNaN(v) ? 0 : v; };
+  var isWebEv = function (e) { return isWebRequestAction(e.action) || !!(e.raw && (e.raw.method || e.raw.uri)); };
+  var webAttacks = evs.filter(function (e) { return isWebEv(e) && severityOf(e) !== "info"; });
+  var webRefused = webAttacks.filter(function (e) { return statusOf(e) >= 300; });
+  var webServed  = webAttacks.filter(function (e) { var st = statusOf(e); return st >= 200 && st < 300; });
+  var attackKinds = {}; webAttacks.forEach(function (e) { if (e.attackTag) attackKinds[e.attackTag] = 1; payloadHits((e.action || "") + " " + rawStr(e)).forEach(function (h) { attackKinds[h.name] = 1; }); });
+  var webSources = {}; webAttacks.forEach(function (e) { webSources[e.ip || e.actor || "?"] = 1; });
+  var webCount = evs.filter(isWebEv).length;
+  var automatedWeb = webAttacks.length >= 3 && webCount >= evs.length * 0.6 && Object.keys(webSources).length === 1 &&
+    (evs.some(function (e) { return e.isScanner; }) || Object.keys(attackKinds).length >= 3);
   var killPct = Math.round(Math.min(1, stages.length / 5) * 100);
 
   var evidence = [];
   if (sev.malicious) evidence.push(sev.malicious + " event(s) flagged malicious");
   if (chain.ips.length) evidence.push(chain.ips.length + " public IP(s)");
   if (chain.hashes.length) evidence.push(chain.hashes.length + " file hash(es)");
-  if (stages.length >= 2) evidence.push("multi-stage (" + stages.join(" \u2192 ") + ")");
+  if (stages.length >= 2 && !automatedWeb) evidence.push("multi-stage (" + stages.join(" \u2192 ") + ")");
+  if (automatedWeb) evidence.push("automated web scan: " + Object.keys(attackKinds).length + " attack type(s) from one source" + (webServed.length ? " \u2014 " + webServed.length + " request(s) were SERVED (2xx): verify these" : ""));
   if (hasCred) evidence.push("credential-access activity");
   if (hasPriv) evidence.push("privilege/persistence activity");
   if (!evidence.length) evidence.push("single low-signal event");
 
   // priority (mirrors real SOC triage table): P1 = confirmed/serious compromise, not just attempted probes
   var priority;
-  var multiStage = stages.length >= 3;
+  var multiStage = stages.length >= 3 && !automatedWeb;
   var confirmed = hasMalware || (sev.malicious && (hasCred || hasPriv || multiStage));
   if (confirmed) priority = "P1";                                       // malware/C2, or malicious + credential/privilege/multi-stage
   else if (sev.malicious || hasPriv || hasCred) priority = "P2";        // malicious attempt or priv/cred signal -> investigate
@@ -119,11 +145,18 @@ function decisionCard(chain) {
 
   // counter-evidence: reasons this might be benign — the accuracy differentiator
   var counter = [];
+  if (webAttacks.length && webRefused.length) counter.push(webRefused.length + " of " + webAttacks.length + " attack request(s) were refused by the server (3xx/4xx/5xx) \u2014 attempted, not succeeded");
   if (!chain.ips.length) counter.push("no public IPs — internal-only activity");
   if (chain.size === 1) counter.push("single event — no corroboration");
   if (ALLOWLIST.size && evs.some(function(e){ return eventInAllowlist(e); })) counter.push("involves allow-listed (known-good) entity");
   if (/\bsafe\b|\bbenign\b|signed|trusted publisher|approved|maintenance window|whitelist/.test(blob)) counter.push("benign/approved indicators present");
   if (!sev.malicious && chain.events.every(function(e){ return e.isScanner; })) counter.push("scanner noise only — no successful exploitation");
+  (function(){ var pcs=evs.map(profileContext); 
+    if (pcs.some(function(p){return p.adminActor;})) counter.push("involves a trusted admin account (org profile) \u2014 verify it's really them, admins are prime targets");
+    if (pcs.some(function(p){return p.adminHost;})) counter.push("activity from a trusted admin host / jump box (org profile)");
+    if (pcs.some(function(p){return p.scanner;})) counter.push("source is an authorized scanner (org profile)");
+    if (pcs.some(function(p){return p.devNet;})) counter.push("originates from a developer network (org profile)");
+    if (pcs.some(function(p){return p.fpMemory;})) counter.push("entity previously marked False Positive by an analyst"); })();
 
   var scenario = recognizeScenario(chain, blob, stages, { hasPriv:hasPriv, hasCred:hasCred, hasMalware:hasMalware, sev:sev });
 
@@ -154,13 +187,28 @@ function decisionCard(chain) {
   // volume-based score above under-rates it (a lone web shell was scoring risk ~10 / P3). Gated on a
   // HIGH-fidelity signature AND a malicious verdict (a blocked/suspicious probe won't qualify), and
   // incidents are already correlated per source IP, so this is one P1 per attacker, not per request.
-  var hasConfirmedExploit = sev.malicious > 0 &&
-    /web.?shell|china.?chopper|<\?php[^>]*\b(system|exec|eval|passthru|shell_exec)\b|\.php\?(cmd|c|pass|x)=|\$\{jndi:|log4shell|proxyshell|proxylogon|deserializ|\bognl\b|spring4shell|;\s*(cat|id|whoami|nc|bash)\b|\|\s*(bash|sh|nc)\b|runtime\.getruntime\(\)\.exec/i.test(blob);
+  var EXPLOIT_RE = /web.?shell|china.?chopper|<\?php[^>]*\b(system|exec|eval|passthru|shell_exec)\b|\.php\?(cmd|c|pass|x)=|\$\{jndi:|log4shell|proxyshell|proxylogon|deserializ|\bognl\b|spring4shell|;\s*(cat|id|whoami|nc|bash)\b|\|\s*(bash|sh|nc)\b|runtime\.getruntime\(\)\.exec/i;
+  var hasConfirmedExploit = sev.malicious > 0 && evs.some(function (e) {
+    if (!EXPLOIT_RE.test(((e.action || "") + " " + rawStr(e)).toLowerCase())) return false;
+    return !isWebEv(e) || statusOf(e) === 0 || statusOf(e) < 300; });
   if (hasConfirmedExploit) baseRisk = Math.max(baseRisk, 80);
   if (counter.length && !hasConfirmedExploit) baseRisk = Math.max(5, baseRisk - counter.length*10);  // a confirmed exploit's "single event" isn't exculpatory
   var risk = Math.min(100, Math.round(baseRisk * (0.6 + critLevel/12.5)));  // crit10 -> x1.4, crit5 -> x1.0, crit2 -> x0.76
   risk = Math.min(risk, Math.round(45 + confidence * 0.55));  // risk = impact x certainty: low confidence caps risk (no "risk 100 / conf 22")
+  if (automatedWeb && !hasConfirmedExploit && !hasCred && !hasMalware) {
+    priority = webServed.length ? "P2" : "P3";
+    risk = Math.min(risk, webServed.length ? 55 : 25);
+  }
   if (hasConfirmedExploit) { risk = Math.max(risk, 72); priority = "P1"; }   // floor a confirmed exploit at P1
+  var gd = evs.filter(function (e) { return e.source === "GuardDuty"; });
+  if (gd.length) {
+    var gdMax = Math.max.apply(null, gd.map(function (e) { var v = +flatOf(e).severity; return isNaN(v) ? 0 : v; }).concat([0]));
+    var gdCompromise = gd.some(function (e) { return /^(backdoor|trojan|cryptocurrency):|c&cactivity|credentialexfiltration/i.test(String(e.action || "")); });
+    var rank = { P1: 1, P2: 2, P3: 3, Ignore: 4 }, floor = gdCompromise ? "P1" : gdMax >= 7 ? "P2" : gdMax >= 4 ? "P3" : null;
+    if (floor && rank[floor] < rank[priority]) { priority = floor; risk = Math.max(risk, floor === "P1" ? 75 : floor === "P2" ? 50 : 20); }
+    if (gdCompromise) evidence.push("GuardDuty finding type indicates an already-compromised resource");
+    if (gd.length > 1) evidence.push("finding group: " + gd.length + " resources with the same GuardDuty finding");
+  }
   else {
     // reconcile priority with final risk so they can't contradict (no "P1 / risk 15")
     if (priority === "P1" && risk < 40) priority = "P2";
@@ -295,6 +343,11 @@ function decisionCardHtml(c, idx) {
 function markVerdict(idx, verdict){
   var c=(window.__incidents||[])[idx]; if(!c) return;
   var k=ensureCase(incidentSig(c), c); k.verdict=verdict; logCase(k, "Verdict set: "+verdict);
+  if(verdict==="FP" || verdict==="Benign"){
+    (c.ips||[]).forEach(function(x){ MEMORY_FP.add(String(x).toLowerCase()); });
+    (c.actors||[]).forEach(function(x){ MEMORY_FP.add(String(x).toLowerCase()); });
+    if(typeof savePrefs==="function") savePrefs();
+  }
   if(verdict==="TP"){
     (c.ips||[]).forEach(function(x){ MEMORY_BAD.add(String(x).toLowerCase()); });
     (c.domains||[]).forEach(function(x){ MEMORY_BAD.add(String(x).toLowerCase()); });
@@ -326,6 +379,64 @@ function entityRiskHtml(list){
   return erBlock + baselineHtml(list);
 }
 
+function suggestInternalNoise(list){
+  var by = {};
+  (list||[]).forEach(function(e){
+    var ip = (e.ip && e.ip !== "-" && classifyIp(e.ip) !== "public" && classifyIp(e.ip) !== "n/a" && classifyIp(e.ip) !== "invalid") ? String(e.ip).toLowerCase() : null;
+    var actor = (e.actor && e.actor !== "unknown" && e.actor !== "-" && classifyIp(e.actor) !== "public") ? String(e.actor).toLowerCase() : null;
+    var subjects = []; if (ip) subjects.push(["ip", ip]); if (actor && actor !== ip) subjects.push(["user", actor]);
+    if (!subjects.length) return;
+    var sv = severityOf(e); var t = ((e.action||"")+" "+rawStr(e)).toLowerCase();
+    var hard = HARD_INDICATOR_RE.test(verdictText(e));
+    var kind = /nmap|masscan|nikto|nessus|openvas|qualys|acunetix|port scan|portscan|probe|scan/.test(t) ? "scanner"
+             : /powershell|psexec|wmic|schtasks|net user|net group|reg add|sc create|invoke-/.test(t) ? "admin tooling"
+             : /sqlmap|burp|zap|hydra|gobuster|dirb|ffuf/.test(t) ? "pentest tooling"
+             : /fail(ed)? log|4625|invalid (user|password)/.test(t) ? "failed logins" : null;
+    var f = flatOf(e); var target = String(lookupKeys(f, ["destinationip","dest_ip","dst_ip","destination","targetserver","host","computer","computername","hostname"]) || (e.raw && e.raw.dst_ip) || "");
+    subjects.forEach(function(pr){
+      var o = by[pr[1]] || (by[pr[1]] = { type:pr[0], name:pr[1], n:0, flagged:0, hard:0, kinds:{}, targets:{} });
+      o.n++; if (sv !== "info") o.flagged++; if (hard) o.hard++;
+      if (kind && sv !== "info") o.kinds[kind] = (o.kinds[kind]||0)+1;
+      if (target) o.targets[target] = 1;
+    });
+  });
+  return Object.keys(by).map(function(k){ return by[k]; })
+    .filter(function(o){ return o.hard === 0 && o.flagged >= 8 && Object.keys(o.kinds).length && TRUSTED_INTERNAL[o.name] === undefined; })
+    .map(function(o){
+      var kinds = Object.keys(o.kinds).sort(function(a,b){ return o.kinds[b]-o.kinds[a]; });
+      var tcount = Object.keys(o.targets).length;
+      var guess = kinds[0] === "scanner" && tcount >= 3 ? "looks like an internal vulnerability scanner"
+                : kinds[0] === "pentest tooling" ? "looks like a pentest / security-testing host"
+                : kinds[0] === "admin tooling" ? "looks like an admin / developer / automation account"
+                : kinds[0] === "failed logins" ? "repeated failed logins from an internal source (misconfigured service or stale password?)"
+                : "internal source generating repeated behavioural alerts";
+      var conf = Math.min(90, 40 + Math.min(o.flagged,50) + (tcount>=3?15:0) + (kinds.length===1?10:0));
+      return { type:o.type, name:o.name, flagged:o.flagged, total:o.n, kinds:kinds, targets:tcount, guess:guess, confidence:conf,
+               evidence: kinds.map(function(kk){ return o.kinds[kk]+"\u00d7 "+kk; }).join(", ") + (tcount>1 ? " across "+tcount+" targets" : "") };
+    })
+    .sort(function(a,b){ return b.flagged - a.flagged; }).slice(0, 6);
+}
+function trustInternal(name, reason){
+  TRUSTED_INTERNAL[String(name).toLowerCase()] = reason || "trusted internal source";
+  var ti=document.getElementById("tiText"); if(ti) ti.value=Object.keys(TRUSTED_INTERNAL).map(function(k){return k+","+TRUSTED_INTERNAL[k];}).join("\n");
+  savePrefs(); if (typeof window!=="undefined" && window.refreshMyStats) window.refreshMyStats();
+  applyFilter();
+}
+function noiseSuggestionsHtml(list){
+  var sug = suggestInternalNoise(list);
+  var trustedN = Object.keys(TRUSTED_INTERNAL).length;
+  var expected = trustedN ? (list||[]).filter(function(e){ return isTrustedInternal(e) && severityOf(e)==="info" && !HARD_INDICATOR_RE.test(((e.action||"")+" "+rawStr(e)).toLowerCase()); }).length : 0;
+  if (!sug.length && !trustedN) return "";
+  var rows = sug.map(function(x){
+    return '<tr><td><b>'+esc(x.name)+'</b> <span class="muted small">'+esc(x.type)+'</span></td><td>'+esc(x.guess)+'</td><td class="muted">'+esc(x.evidence)+'</td><td>'+x.confidence+'%</td>'
+      + '<td><button class="btn btn-outline trust-btn" data-trust="'+esc(x.name)+'" data-reason="'+esc(x.guess)+'" style="padding:4px 10px;font-size:12px;">\u2714 Trust</button></td></tr>';
+  }).join("");
+  return '<div class="entity-risk noise-panel"><h3>Internal noise \u2014 likely false-positive sources <span class="muted" style="font-weight:400;font-size:11px;">(your scanners, admins, dev/CI accounts)</span></h3>'
+    + (trustedN ? '<div class="noise-trusted">'+trustedN+' trusted internal source'+(trustedN===1?'':'s')+' \u00b7 <b>'+expected.toLocaleString()+'</b> event'+(expected===1?'':'s')+' marked "expected" and kept out of incidents. Hard indicators (malware, credential dumping, C2, ransomware) are never downgraded.</div>' : '')
+    + (sug.length ? '<div class="muted small" style="margin:6px 0 8px;">These internal sources generate repeated behavioural alerts (scans, admin tooling, failed logins) with <b>no hard indicators</b>. If they are yours, trust them and the noise disappears \u2014 but verify first: an attacker on an internal host looks the same until they use a real tool.</div>'
+      + '<table class="er-table"><thead><tr><th>Source</th><th>What it looks like</th><th>Evidence</th><th>Conf.</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>' : '<div class="muted small">No new internal noise sources suggested.</div>')
+    + '</div>';
+}
 function helpPanelHtml(){
   return '<details class="help-panel"><summary>\u2139\ufe0f How to read this tab (plain English)</summary>'
    + '<div class="help-grid">'
@@ -371,7 +482,7 @@ function renderInvestigate(list) {
   var chains = correlateChains(list, (window.__chainWindowH || 24) * 3600 * 1000);
   if (!chains.length) chainsEl.innerHTML = '<p class="empty-note">No multi-event chains found (events share no common IP/actor/hash within the window).</p>';
   else { var shownChains = chains.slice(0, 12); window.__incidents = shownChains;
-    chainsEl.innerHTML = helpPanelHtml() + consolidationHtml(list) + casesOverviewHtml(shownChains) + entityRiskHtml(list) + shownChains.map(function (c, i) {
+    chainsEl.innerHTML = helpPanelHtml() + consolidationHtml(list) + noiseSuggestionsHtml(list) + casesOverviewHtml(shownChains) + entityRiskHtml(list) + shownChains.map(function (c, i) {
     var sc = c.risk >= 60 ? "sev-high" : c.risk >= 30 ? "sev-medium" : "sev-low";
     var span = c.start ? (formatTime(new Date(c.start)) + " → " + formatTime(new Date(c.end))) : "no timestamps";
     return '<div class="chain-card">' + decisionCardHtml(c, i) +
@@ -393,6 +504,7 @@ function renderInvestigate(list) {
     chainsEl.querySelectorAll(".case-split").forEach(function(btn){ btn.onclick=function(){ splitCase(+this.getAttribute("data-inc")); }; });
     chainsEl.querySelectorAll(".case-export").forEach(function(btn){ btn.onclick=function(){ exportEvidence(+this.getAttribute("data-inc")); }; });
     var mb=document.getElementById("mergeCasesBtn"); if(mb) mb.onclick=mergeSelectedCases;
+    chainsEl.querySelectorAll(".trust-btn").forEach(function(b){ b.onclick=function(){ if(typeof confirm!=="function" || confirm("Trust "+this.getAttribute("data-trust")+" as an internal source?\n\nIts behavioural alerts (scans, admin tooling, failed logins) will be marked expected. Hard indicators still flag.")) trustInternal(this.getAttribute("data-trust"), this.getAttribute("data-reason")); }; });
   }
 
   // --- IOC table ---
@@ -515,8 +627,8 @@ function directEnrich(type, value) {
   if (k.vt) { var vp = type==="ip"?"ip_addresses/"+value:type==="domain"?"domains/"+value:type==="hash"?"files/"+value:type==="url"?"urls/"+btoa(value).replace(/=+$/,"").replace(/\+/g,"-").replace(/\//g,"_"):null;
     if (vp) jobs.push(jget("https://www.virustotal.com/api/v3/"+vp, {"x-apikey":k.vt}).then(function(j){ var st=j&&j.data&&j.data.attributes&&j.data.attributes.last_analysis_stats; return {service:"VirusTotal",found:!!st,malicious:st?st.malicious:null,detail:st?(st.malicious+" malicious / "+(st.malicious+st.harmless+st.undetected+st.suspicious)+" engines"):(j.error?j.error.message:"no data")}; }).catch(function(){ return blocked("VirusTotal"); })); }
   if (k.abuse && type==="ip") jobs.push(jget("https://api.abuseipdb.com/api/v2/check?ipAddress="+encodeURIComponent(value)+"&maxAgeInDays=90",{Key:k.abuse,Accept:"application/json"}).then(function(j){ var d=j&&j.data; return {service:"AbuseIPDB",found:!!d,malicious:d?d.abuseConfidenceScore:null,detail:d?(d.abuseConfidenceScore+"% confidence, "+d.totalReports+" reports"):"no data"}; }).catch(function(){ return blocked("AbuseIPDB"); }));
-  if (k.otx) { var seg=type==="ip"?"IPv4/"+value:type==="domain"?"domain/"+value:type==="hash"?"file/"+value:type==="url"?"url/"+encodeURIComponent(value):null;
-    if (seg) jobs.push(jget("https://otx.alienvault.com/api/v1/indicators/"+seg+"/general",{"X-OTX-API-KEY":k.otx}).then(function(j){ var pc=j&&j.pulse_info&&j.pulse_info.count; return {service:"OTX",found:pc!==undefined,malicious:pc||0,detail:(pc||0)+" threat pulse(s)"}; }).catch(function(){ return blocked("OTX"); })); }
+  if (k.otx) { var seg=type==="ip"?(value.indexOf(":")>=0?"IPv6/":"IPv4/")+value:type==="domain"?"domain/"+value:type==="hash"?"file/"+value:type==="url"?"url/"+encodeURIComponent(value):null;
+    if (seg) jobs.push(jget("https://otx.alienvault.com/api/v1/indicators/"+seg+"/general",{"X-OTX-API-KEY":k.otx}).then(function(j){ var pc=j&&j.pulse_info&&j.pulse_info.count; return {service:"OTX",found:pc!==undefined,malicious:null,detail:"mentioned in "+(pc||0)+" OTX pulse(s), context only, not a verdict"}; }).catch(function(){ return blocked("OTX"); })); }
   if (k.greynoise && type==="ip") jobs.push(jget("https://api.greynoise.io/v3/community/"+value,{key:k.greynoise,Accept:"application/json"}).then(function(j){ return {service:"GreyNoise",found:!!j,malicious:j&&j.classification==="malicious"?1:0,detail:j?((j.classification||"unknown")+(j.noise?" — internet noise":"")):"no data"}; }).catch(function(){ return blocked("GreyNoise"); }));
   if (k.shodan && type==="ip") jobs.push(jget("https://api.shodan.io/shodan/host/"+value+"?key="+encodeURIComponent(k.shodan)).then(function(j){ return {service:"Shodan",found:!!j.ports,malicious:null,detail:j.ports?((j.org||"?")+" — ports "+j.ports.slice(0,10).join(",")):(j.error||"no data")}; }).catch(function(){ return blocked("Shodan"); }));
   if (k.urlscan && type!=="hash") { var q=type==="ip"?"ip:"+value:type==="domain"?"domain:"+value:'page.url:"'+value+'"'; jobs.push(jget("https://urlscan.io/api/v1/search/?q="+encodeURIComponent(q)+"&size=1",{"API-Key":k.urlscan}).then(function(j){ var t=j&&j.total; return {service:"urlscan",found:t>0,malicious:null,detail:(t||0)+" historical scan(s)"}; }).catch(function(){ return blocked("urlscan"); })); }
@@ -532,7 +644,7 @@ function renderVerdicts(cell, type, value, d) {
   var tr = cell.parentNode; if (tr && tr.tagName === "TR") tr.setAttribute("data-flagged", anyBad ? "1" : "0");
   var html = good.map(function (r) {
     var bad = (r.malicious && r.malicious > 0);
-    return "<div class='verdict " + (bad ? "verdict-bad" : "verdict-ok") + "'><b>" + esc(r.service) + ":</b> " + esc(r.detail || "found") + "</div>";
+    return "<div class='verdict " + (bad ? "verdict-bad" : r.malicious === 0 ? "verdict-ok" : "verdict-info") + "'><b>" + esc(r.service) + ":</b> " + esc(r.detail || "found") + "</div>";
   }).join("");
   if (failed > 0) html += "<div class='muted small' style='margin:3px 0;'>" + failed + " live source(s) unavailable in-browser (CORS) — start the proxy for verdicts. Links:</div>";
   else if (!good.length) html += "<div class='muted small' style='margin:3px 0;'>Open in provider:</div>";
@@ -555,7 +667,7 @@ function enrichRow(type, value, idx) {
         var tr = cell.parentNode; if (tr && tr.tagName === "TR") tr.setAttribute("data-flagged", anyBad ? "1" : "0");
         cell.innerHTML = d.results.map(function (r) {
           var bad = (r.malicious && r.malicious > 0);
-          return "<div class='verdict " + (bad ? "verdict-bad" : "verdict-ok") + "'><b>" + esc(r.service) + ":</b> " + esc(r.detail || (r.found ? "found" : "no data")) + "</div>";
+          return "<div class='verdict " + (bad ? "verdict-bad" : r.malicious === 0 ? "verdict-ok" : "verdict-info") + "'><b>" + esc(r.service) + ":</b> " + esc(r.detail || (r.found ? "found" : "no data")) + "</div>";
         }).join("") + deepLinks(type, value);
       })
       .catch(function () { cell.innerHTML = "<span class='muted small'>proxy error</span>" + deepLinks(type, value); });
@@ -581,7 +693,7 @@ function downloadBlob(content, mime, name){ var a=document.createElement("a"); a
 /* ---- Save / Load case (investigation persistence) ---- */
 function saveCase(){
   if(!state.logs.length){ alert("Nothing to save — load a log first."); return; }
-  var data={ tool:"CloudLog", version:1, savedAt:new Date().toISOString(), source:state.source, eventCount:state.logs.length, customRules:CUSTOM_RULES, iocBlocklist:Array.from(IOC_BLOCKLIST), allowlist:Array.from(ALLOWLIST), yaraText:LAST_YARA_TEXT, verdicts:VERDICTS, memoryBad:Array.from(MEMORY_BAD), assetCriticality:ASSET_CRITICALITY, cases:CASES, sigCase:SIG_CASE, caseSeq:CASE_SEQ, logs:state.logs };
+  var data={ tool:"CloudLog", version:1, savedAt:new Date().toISOString(), source:state.source, eventCount:state.logs.length, customRules:CUSTOM_RULES, iocBlocklist:Array.from(IOC_BLOCKLIST), allowlist:Array.from(ALLOWLIST), yaraText:LAST_YARA_TEXT, sigmaText:LAST_SIGMA_TEXT, orgProfile:LAST_PROFILE_TEXT, memoryFp:Array.from(MEMORY_FP), verdicts:VERDICTS, memoryBad:Array.from(MEMORY_BAD), assetCriticality:ASSET_CRITICALITY, trustedInternal:TRUSTED_INTERNAL, cases:CASES, sigCase:SIG_CASE, caseSeq:CASE_SEQ, logs:state.logs };
   var json=JSON.stringify(data);
   var fname="cloudlog-case-"+new Date().toISOString().slice(0,10);
   if (typeof authIsConfigured==="function" && authIsConfigured() && AUTH_SESSION.unlocked && AUTH_SESSION.code && typeof crypto!=="undefined" && crypto.subtle){
@@ -598,12 +710,23 @@ function loadCase(file){
   r.onload=function(){
     var txt=r.result;
     function apply(jsonText){ try{ var d=JSON.parse(jsonText);
-      if(!d.logs||!Array.isArray(d.logs)){ alert("Not a valid CloudLog case file."); return; }
-      state.logs=d.logs; state.source=d.source||"Loaded case"; invalidateDetectionCache(); CUSTOM_RULES=d.customRules||[];
-      IOC_BLOCKLIST=new Set(d.iocBlocklist||[]); ALLOWLIST=new Set(d.allowlist||[]); YARA_RULES=d.yaraText?parseYara(d.yaraText):[]; VERDICTS=d.verdicts||{}; MEMORY_BAD=new Set(d.memoryBad||[]); ASSET_CRITICALITY=d.assetCriticality||{}; CASES=d.cases||{}; SIG_CASE=d.sigCase||{}; CASE_SEQ=d.caseSeq||1; if(document.getElementById("acText")) document.getElementById("acText").value=Object.keys(ASSET_CRITICALITY).map(function(k){return k+","+ASSET_CRITICALITY[k];}).join("\n");
+      if(!d||typeof d!=="object"||!d.logs||!Array.isArray(d.logs)){ alert("Not a valid CloudLog case file."); return; }
+      // A case file is untrusted input (it may come from a colleague's machine). Keep only well-formed items,
+      // cap sizes, and never let it smuggle in non-string rule patterns or absurd payloads.
+      var isObj=function(x){ return x && typeof x==="object" && !Array.isArray(x); };
+      var str=function(x,max){ return typeof x==="string" ? x.slice(0,max||4000) : ""; };
+      var logs=d.logs.filter(isObj).slice(0,500000);
+      if(!logs.length){ alert("Case file contains no usable events."); return; }
+      state.logs=logs; state.source=str(d.source,120)||"Loaded case"; invalidateDetectionCache();
+      CUSTOM_RULES=(Array.isArray(d.customRules)?d.customRules:[]).filter(isObj).slice(0,500).map(function(r){ return { id:str(r.id,60)||("CUSTOM-"+Math.random().toString(36).slice(2,8)), name:str(r.name,120), pattern:str(r.pattern,400), isRegex:!!r.isRegex, sev:(/^(high|medium|low)$/.test(r.sev)?r.sev:"medium"), stage:str(r.stage,40) }; }).filter(function(r){ return r.pattern && !(r.isRegex && regexLooksDangerous(r.pattern)); });
+      d.iocBlocklist=(Array.isArray(d.iocBlocklist)?d.iocBlocklist:[]).filter(function(x){return typeof x==="string";}).slice(0,100000);
+      d.allowlist=(Array.isArray(d.allowlist)?d.allowlist:[]).filter(function(x){return typeof x==="string";}).slice(0,100000);
+      d.yaraText=str(d.yaraText,200000); d.sigmaText=str(d.sigmaText,400000);
+      IOC_BLOCKLIST=new Set(d.iocBlocklist||[]); ALLOWLIST=new Set(d.allowlist||[]); YARA_RULES=d.yaraText?parseYara(d.yaraText):[]; SIGMA_RULES=d.sigmaText?parseSigma(d.sigmaText):[]; if(d.orgProfile) parseOrgProfile(d.orgProfile); MEMORY_FP=new Set(d.memoryFp||[]); VERDICTS=d.verdicts||{}; MEMORY_BAD=new Set(d.memoryBad||[]); ASSET_CRITICALITY=d.assetCriticality||{}; TRUSTED_INTERNAL=d.trustedInternal||{}; CASES=d.cases||{}; SIG_CASE=d.sigCase||{}; CASE_SEQ=d.caseSeq||1; if(document.getElementById("acText")) document.getElementById("acText").value=Object.keys(ASSET_CRITICALITY).map(function(k){return k+","+ASSET_CRITICALITY[k];}).join("\n");
       if(document.getElementById("blText")) document.getElementById("blText").value=(d.iocBlocklist||[]).join("\n");
       if(document.getElementById("alText")) document.getElementById("alText").value=(d.allowlist||[]).join("\n");
       if(document.getElementById("yaraText")) document.getElementById("yaraText").value=d.yaraText||"";
+      if(document.getElementById("sigmaText")) document.getElementById("sigmaText").value=d.sigmaText||"";
       applyFilter(); renderCustomRuleList();
       alert("Loaded case: "+d.logs.length+" events"+(CUSTOM_RULES.length?", "+CUSTOM_RULES.length+" custom rule(s)":"")+".");
     }catch(e){ alert("Could not read case file: "+e.message); } }
@@ -662,7 +785,7 @@ function generateReport(){
   var chains=correlateChains(list);
   var det=runDetections(list);
   var iocs=aggregateIocs(list).slice(0,25);
-  var esc2=function(x){ return String(x==null?"":x).replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c];}); };
+  var esc2=esc;   // single escaper everywhere
   var incidentRows=chains.slice(0,15).map(function(c,i){ var d=decisionCard(c);
     return "<tr><td>#"+(i+1)+"</td><td><b>"+d.priority+"</b></td><td>"+d.risk+"</td><td>"+d.confidence+"%</td><td>"+esc2(d.action)+"</td><td>"+esc2(d.evidence.join("; "))+"</td></tr>"; }).join("");
   var iocRows=iocs.map(function(o){ return "<tr><td>"+o.type+"</td><td>"+esc2(o.value)+"</td><td>"+o.count+"</td></tr>"; }).join("");
@@ -686,7 +809,7 @@ function generateReport(){
   if(g("logoutBtn")) g("logoutBtn").onclick=doLogout;
   loadPrefs();   // restore saved block/allow lists, rules, memory across sessions
   // ---- sidebar "My rules & IOCs" ----
-  function refreshMyStats(){ var e=g("navMyStats"); if(e) e.textContent=CUSTOM_RULES.length+" rules \u00b7 "+IOC_BLOCKLIST.size+" blocked \u00b7 "+ALLOWLIST.size+" allowed"; }
+  function refreshMyStats(){ var e=g("navMyStats"); if(e) e.textContent=CUSTOM_RULES.length+" rules \u00b7 "+IOC_BLOCKLIST.size+" blocked \u00b7 "+ALLOWLIST.size+" allowed \u00b7 "+Object.keys(TRUSTED_INTERNAL).length+" trusted"; }
   window.refreshMyStats=refreshMyStats; refreshMyStats();
   if(g("navAddRule")) g("navAddRule").onclick=function(){ if(window.openSettingsModal) window.openSettingsModal("modalRule"); var nm=g("crName"); if(nm){ try{ nm.focus(); }catch(e){} } };
   // Settings modals: compact sidebar buttons open a large centered dialog with room to type
@@ -732,7 +855,12 @@ function generateReport(){
   if(g("crAdd")) g("crAdd").onclick=addCustomRule;
   if(g("crTest")) g("crTest").onclick=testCustomRule;
   function fileToTa(fileId, taId){ var f=g(fileId); if(!f) return; f.onchange=function(e){ var file=e.target.files[0]; if(!file) return; var r=new FileReader(); r.onload=function(){ g(taId).value=r.result; }; r.readAsText(file); }; }
-  fileToTa("blFile","blText"); fileToTa("alFile","alText"); fileToTa("yaraFile","yaraText"); fileToTa("acFile","acText");
+  fileToTa("blFile","blText"); fileToTa("alFile","alText"); fileToTa("yaraFile","yaraText"); fileToTa("acFile","acText"); fileToTa("sigmaFile","sigmaText"); fileToTa("tiFile","tiText");
+  if(g("tiApply")) g("tiApply").onclick=function(){ TRUSTED_INTERNAL=parseTrustedList(g("tiText").value); savePrefs(); if(window.refreshMyStats)window.refreshMyStats(); g("tiMsg").textContent=Object.keys(TRUSTED_INTERNAL).length+" trusted internal source(s) saved."; applyFilter(); }; fileToTa("opFile","opText");
+  if(g("opApply")) g("opApply").onclick=function(){ var r=parseOrgProfile(g("opText").value); invalidateDetectionCache();
+    g("opMsg").textContent = r.error ? r.error : ("Profile applied: "+r.counts.admins+" admin account(s), "+r.counts.hosts+" admin host(s), "+r.counts.scanners+" scanner(s), "+r.counts.dev+" dev subnet(s). Saved."); if(!r.error) savePrefs(); applyFilter(); };
+  if(g("opClear")) g("opClear").onclick=function(){ g("opText").value=""; parseOrgProfile(""); invalidateDetectionCache(); savePrefs(); g("opMsg").textContent="Profile cleared."; applyFilter(); };
+  if(g("sigmaApply")) g("sigmaApply").onclick=function(){ SIGMA_RULES=parseSigma(g("sigmaText").value); invalidateDetectionCache(); g("sigmaMsg").textContent=SIGMA_RULES.length+" Sigma rule(s) parsed"+(SIGMA_RULES.length?" ("+SIGMA_RULES.filter(function(r){return r.technique;}).length+" ATT&CK-tagged)":" \u2014 check the YAML has a detection: block")+"."; applyFilter(); };
   if(g("acApply")) g("acApply").onclick=function(){ ASSET_CRITICALITY=parseAssetList(g("acText").value); savePrefs(); g("acMsg").textContent=Object.keys(ASSET_CRITICALITY).length+" asset(s) set & saved."; applyFilter(); };
   if(g("blApply")) g("blApply").onclick=function(){ var it=parseIocList(g("blText").value); IOC_BLOCKLIST=new Set(it); savePrefs(); if(window.refreshMyStats)window.refreshMyStats(); g("blMsg").textContent=it.length+" IOC(s) loaded & saved."; applyFilter(); };
   if(g("alApply")) g("alApply").onclick=function(){ var it=parseIocList(g("alText").value); ALLOWLIST=new Set(it); savePrefs(); if(window.refreshMyStats)window.refreshMyStats(); g("alMsg").textContent=it.length+" allow-list entr(ies) loaded & saved."; applyFilter(); };
@@ -792,7 +920,11 @@ try { checkProxy(); } catch(e) {}
           CUSTOM_RULES = d.st.customRules || CUSTOM_RULES;
           VERDICTS = d.st.verdicts || VERDICTS;
           ASSET_CRITICALITY = d.st.assetCriticality || ASSET_CRITICALITY;
+          TRUSTED_INTERNAL = d.st.trustedInternal || TRUSTED_INTERNAL;
           if (d.st.yaraText) { try { YARA_RULES = parseYara(d.st.yaraText); } catch(e){} }
+          if (d.st.sigmaText) { try { SIGMA_RULES = parseSigma(d.st.sigmaText); } catch(e){} }
+          if (d.st.orgProfile) { try { parseOrgProfile(d.st.orgProfile); } catch(e){} }
+          try { MEMORY_FP = new Set(d.st.memoryFp || []); } catch(e){}
         }
         var logs = parseAnyLog(d.raw, d.source);
         var dets = runDetections(logs);
@@ -831,7 +963,11 @@ try { checkProxy(); } catch(e) {}
              customRules: (typeof CUSTOM_RULES!=="undefined")?CUSTOM_RULES:[],
              verdicts: (typeof VERDICTS!=="undefined")?VERDICTS:{},
              assetCriticality: (typeof ASSET_CRITICALITY!=="undefined")?ASSET_CRITICALITY:{},
-             yaraText: (typeof LAST_YARA_TEXT!=="undefined")?LAST_YARA_TEXT:"" };
+             trustedInternal: (typeof TRUSTED_INTERNAL!=="undefined")?TRUSTED_INTERNAL:{},
+             yaraText: (typeof LAST_YARA_TEXT!=="undefined")?LAST_YARA_TEXT:"",
+             sigmaText: (typeof LAST_SIGMA_TEXT!=="undefined")?LAST_SIGMA_TEXT:"",
+             orgProfile: (typeof LAST_PROFILE_TEXT!=="undefined")?LAST_PROFILE_TEXT:"",
+             memoryFp: (typeof MEMORY_FP!=="undefined")?Array.from(MEMORY_FP):[] };
   }
   // analyze off-thread; onDone(logs); falls back to sync parse on any failure/timeout
   window.__analyzeAsync = function(raw, source, onDone, onProgress){
@@ -897,6 +1033,15 @@ if (typeof __IS_WORKER === "undefined" || !__IS_WORKER) {
    - The genuinely strong part is CASE ENCRYPTION: saved cases are encrypted with AES-256-GCM,
      key derived from the passcode via PBKDF2 (210k iterations). Without the code, a saved case
      file is unreadable. Codes themselves are stored only as SHA-256 hashes.                     */
+
+
+
+
+
+
+
+
+
 
 
 

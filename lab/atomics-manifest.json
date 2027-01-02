@@ -1,0 +1,25 @@
+{
+  "_readme": "Atomic Red Team tests to run on the Sysmon-instrumented Windows VM, mapped to the CloudLog rule(s) expected to fire. 'expect' = CloudLog rule ids that should appear in detections for that technique. Run each with: Invoke-AtomicTest <technique> -TestNumbers <n> ; then record start/end time. Techniques CloudLog does NOT claim are included on purpose to find blind spots.",
+  "tests": [
+    { "technique": "T1003.001", "name": "LSASS memory dump (procdump / comsvcs)", "atomic_tests": [1, 2], "expect": ["T1003"], "notes": "Defender must be off; expect Sysmon EID 1 + 10" },
+    { "technique": "T1059.001", "name": "PowerShell encoded command / download cradle", "atomic_tests": [1, 3], "expect": ["T1059.001"], "notes": "Sysmon EID 1; Security 4104 if script-block logging on" },
+    { "technique": "T1047", "name": "WMI process call create", "atomic_tests": [1, 5], "expect": ["T1047"], "notes": "wmic process call create" },
+    { "technique": "T1218.005", "name": "mshta execution", "atomic_tests": [1], "expect": ["T1218"], "notes": "LOLBin" },
+    { "technique": "T1218.010", "name": "regsvr32 scrobj", "atomic_tests": [1], "expect": ["T1218"], "notes": "LOLBin" },
+    { "technique": "T1105", "name": "Ingress tool transfer (certutil/bitsadmin)", "atomic_tests": [7, 9], "expect": ["T1105"], "notes": "certutil -urlcache / bitsadmin /transfer" },
+    { "technique": "T1070.001", "name": "Clear Windows event logs", "atomic_tests": [1], "expect": ["SEQ-ANTIFORENSIC", "T1070"], "notes": "wevtutil cl; Security 1102" },
+    { "technique": "T1053.005", "name": "Scheduled task persistence", "atomic_tests": [1, 2], "expect": ["T1547"], "notes": "schtasks /create — CloudLog maps to persistence" },
+    { "technique": "T1547.001", "name": "Run key persistence", "atomic_tests": [1], "expect": ["T1547"], "notes": "Sysmon EID 13 on CurrentVersion\\Run" },
+    { "technique": "T1136.001", "name": "Create local account", "atomic_tests": [1, 3], "expect": ["T1136"], "notes": "net user /add; Security 4720" },
+    { "technique": "T1098", "name": "Add user to administrators", "atomic_tests": [1], "expect": ["T1098", "SEQ-PRIVDISABLE"], "notes": "net localgroup administrators /add; pair with T1562.001 for the sequence" },
+    { "technique": "T1562.001", "name": "Disable Defender / security tooling", "atomic_tests": [1, 2], "expect": ["SEQ-PRIVDISABLE"], "notes": "Set-MpPreference -DisableRealtimeMonitoring; run right after T1098" },
+    { "technique": "T1021.002", "name": "SMB admin share / PsExec", "atomic_tests": [1], "expect": ["T1021.002", "T1570"], "notes": "needs a second host or loopback share" },
+    { "technique": "T1046", "name": "Network service discovery (port scan)", "atomic_tests": [1], "expect": ["T1046", "T1595"], "notes": "run from Kali against the VM for network-side telemetry" },
+    { "technique": "T1110.001", "name": "Brute force logon", "atomic_tests": [1], "expect": ["T1110"], "notes": "Security 4625 burst" },
+    { "technique": "T1055", "name": "Process injection", "atomic_tests": [1], "expect": ["T1055"], "notes": "Sysmon EID 8/10" },
+    { "technique": "T1176", "name": "Browser extension sideload", "atomic_tests": [1], "expect": ["T1176"], "notes": "if Edge/Chrome installed" },
+    { "technique": "T1027", "name": "Obfuscated files (BLIND-SPOT PROBE)", "atomic_tests": [1], "expect": [], "notes": "CloudLog has no dedicated T1027 rule — see what, if anything, fires" },
+    { "technique": "T1082", "name": "System information discovery (BLIND-SPOT PROBE)", "atomic_tests": [1], "expect": [], "notes": "systeminfo / whoami — expect only Discovery-stage suspicious at most" },
+    { "technique": "T1566.001", "name": "Phishing attachment (BLIND-SPOT PROBE)", "atomic_tests": [1], "expect": ["T1566.001"], "notes": "needs Office; macro launches child process" }
+  ]
+}

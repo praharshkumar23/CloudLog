@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 06-render.js
  * Tab rendering: metrics, detections, chain, evidence graph, summary, welcome.
+ *
+ * In plain English: Turns results into the screens you see (Summary, Detections, graph…). Lots of HTML building — note esc() on every value, which is how XSS is prevented.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function render(list) {
@@ -113,6 +115,49 @@ function aggregateDetections(detections){
   });
   return order.map(function(id){ var a=byId[id]; a.sources=Object.keys(a.actors).length; return a; });
 }
+/* ---- ATT&CK coverage: which tactics/techniques the rule set can detect, and which fired on THIS log.
+   Technique -> primary tactic per MITRE ATT&CK Enterprise. "Coverage" here means techniques this rule
+   set has a detection for — NOT a claim of completeness against the full ~200-technique matrix. ---- */
+var ATTACK_TACTICS = ["Reconnaissance","Initial Access","Execution","Persistence","Privilege Escalation","Defense Evasion","Credential Access","Discovery","Lateral Movement","Collection","Command and Control","Exfiltration","Impact"];
+var TECHNIQUE_TACTIC = {
+  T1595:"Reconnaissance", T1190:"Initial Access", T1566:"Initial Access", T1078:"Initial Access",
+  T1059:"Execution", T1047:"Execution", T1098:"Persistence", T1136:"Persistence", T1547:"Persistence", T1505:"Persistence",
+  T1548:"Privilege Escalation", T1068:"Privilege Escalation", T1176:"Persistence", T1218:"Defense Evasion", T1055:"Defense Evasion", T1070:"Defense Evasion",
+  T1110:"Credential Access", T1003:"Credential Access", "T1003.001-LSASS":"Credential Access", "T1003.006":"Credential Access", "T1547.005":"Persistence", T1558:"Credential Access", T1552:"Credential Access",
+  T1046:"Discovery", T1083:"Discovery", T1570:"Lateral Movement", T1021:"Lateral Movement", T1550:"Lateral Movement",
+  T1530:"Collection", T1071:"Command and Control", T1105:"Command and Control", T1568:"Command and Control",
+  T1041:"Exfiltration", T1048:"Exfiltration", T1486:"Impact", T1496:"Impact", T1499:"Impact",
+  "SEQ-ATO":"Credential Access", "SEQ-ANTIFORENSIC":"Defense Evasion", "SEQ-HOK":"Lateral Movement", "SEQ-PRIVDISABLE":"Defense Evasion", "SEQ-CREDEXFIL":"Exfiltration"
+};
+function tacticOf(ruleId){
+  var id=String(ruleId||"");
+  if (TECHNIQUE_TACTIC[id]) return TECHNIQUE_TACTIC[id];
+  var base=id.replace(/-.*$/,"").split(".")[0];          // T1110.003 / T1190-SQLI -> T1110 / T1190
+  return TECHNIQUE_TACTIC[base] || null;                 // TI-*/GD-*/BEH-*/NIDS/IOC/YARA/CUSTOM -> not ATT&CK-mapped
+}
+function coverageMatrix(detections){
+  var fired={}; (detections||[]).forEach(function(d){ if(d.rule && !d.rule.meta) fired[d.rule.id]=1; });
+  var allRules=(MITRE_RULES||[]).concat((typeof STATEFUL_RULES!=="undefined")?STATEFUL_RULES:[]);
+  var byTactic={}; ATTACK_TACTICS.forEach(function(t){ byTactic[t]={ techniques:{}, fired:{} }; });
+  allRules.forEach(function(r){ if(!r || r.meta) return; var t=tacticOf(r.id); if(!t) return;
+    var tech=String(r.id).replace(/-.*$/,"").split(".")[0]; if(/^SEQ-/.test(r.id)) tech=r.id;
+    byTactic[t].techniques[tech]=1; if(fired[r.id]) byTactic[t].fired[tech]=1; });
+  var rows=ATTACK_TACTICS.map(function(t){ var b=byTactic[t]; var techs=Object.keys(b.techniques).sort(); return { tactic:t, techniques:techs, fired:techs.filter(function(x){return b.fired[x];}), covered:techs.length>0 }; });
+  var coveredTactics=rows.filter(function(r){return r.covered;}).length;
+  var totalTech=rows.reduce(function(a,r){return a+r.techniques.length;},0);
+  var firedTech=rows.reduce(function(a,r){return a+r.fired.length;},0);
+  return { rows:rows, coveredTactics:coveredTactics, totalTactics:ATTACK_TACTICS.length, totalTechniques:totalTech, firedTechniques:firedTech };
+}
+function coverageMatrixHtml(detections){
+  var m=coverageMatrix(detections);
+  var cells=m.rows.map(function(r){
+    var chips=r.techniques.map(function(t){ var on=r.fired.indexOf(t)>=0; return '<span class="cov-chip'+(on?' cov-fired':'')+'" title="'+(on?'fired on this log':'rule exists, did not fire here')+'">'+esc(t)+'</span>'; }).join("");
+    return '<div class="cov-row'+(r.covered?'':' cov-gap')+'"><div class="cov-tactic">'+esc(r.tactic)+(r.fired.length?' <b class="cov-n">'+r.fired.length+'</b>':'')+'</div><div class="cov-chips">'+(chips||'<span class="cov-none">no detection rules \u2014 blind spot</span>')+'</div></div>';
+  }).join("");
+  return '<details class="how-panel cov-panel"><summary>ATT&amp;CK coverage \u2014 '+m.coveredTactics+' of '+m.totalTactics+' tactics have rules \u00b7 '+m.totalTechniques+' techniques covered \u00b7 <b>'+m.firedTechniques+' fired on this log</b></summary><div class="how-body">'
+    + '<div class="muted small" style="margin-bottom:8px;">Highlighted = a rule for that technique fired on the loaded data. Grey = a rule exists but nothing matched here. A tactic with no chips is a <b>blind spot</b> in this rule set. "Covered" means this tool has a detection for the technique \u2014 it is not a claim of completeness against the full ATT&amp;CK matrix.</div>'
+    + '<div class="cov-grid">'+cells+'</div></div></details>';
+}
 function renderDetections(detectionsRaw) {
   var detections = aggregateDetections(detectionsRaw);
   var el = document.getElementById("detectionsList");
@@ -135,12 +180,12 @@ function renderDetections(detectionsRaw) {
     }).join("");
     htmlOut += '<div class="detection-item" data-idx="'+idx+'">'
       + '<div class="detection-top" style="cursor:pointer;">'
-      + '<span class="detection-title">' + d.rule.title + '</span>'
-      + '<span class="sev ' + sevClass + '">' + d.rule.sev + '</span> ' + fidelityBadge(d.rule.id, d.rule.name)
+      + '<span class="detection-title">' + esc(d.rule.title) + '</span>'
+      + '<span class="sev ' + sevClass + '">' + esc(d.rule.sev) + '</span> ' + fidelityBadge(d.rule.id, d.rule.name)
       + '</div>'
-      + '<div><span class="mitre-tag">MITRE ' + d.rule.id + ' - ' + d.rule.name + '</span> ' + frameworkTagsHtml(d.rule.id, d.rule.name) + '</div>'
-      + '<p class="detection-desc">' + d.rule.desc + ' Matched ' + d.events.length + ' event(s)' + (d.groups > 1 ? ' across <b>'+d.groups+'</b> source(s)' : (d.actors && Object.keys(d.actors)[0] ? ' for actor <b>'+Object.keys(d.actors)[0]+'</b>' : '')) + (d.events[0] ? ' - Stage: <b>' + classifyStage(d.events[0]) + '</b>' : '') + '. <span style="color:#6d5ff0; font-weight:600; cursor:pointer;" class="detection-toggle">Click to view matched events &#9662;</span></p>'
-      + '<div class="suggestion-box"><b>Suggested action:</b> ' + d.rule.suggestion + '</div>'
+      + '<div><span class="mitre-tag">MITRE ' + esc(d.rule.id) + ' - ' + esc(d.rule.name) + '</span> ' + frameworkTagsHtml(d.rule.id, d.rule.name) + '</div>'
+      + '<p class="detection-desc">' + esc(d.rule.desc) + ' Matched ' + d.events.length + ' event(s)' + (d.groups > 1 ? ' across <b>'+d.groups+'</b> source(s)' : (d.actors && Object.keys(d.actors)[0] ? ' for actor <b>'+esc(Object.keys(d.actors)[0])+'</b>' : '')) + (d.events[0] ? ' - Stage: <b>' + classifyStage(d.events[0]) + '</b>' : '') + '. <span style="color:#6d5ff0; font-weight:600; cursor:pointer;" class="detection-toggle">Click to view matched events &#9662;</span></p>'
+      + '<div class="suggestion-box"><b>Suggested action:</b> ' + esc(d.rule.suggestion) + '</div>' + skillLinksHtml(d.rule.id)
       + '<div class="detection-events hidden" style="margin-top:10px; max-height:260px; overflow:auto; border-top:1px solid #eee; padding-top:10px;">'
       + '<table style="width:100%; font-size:12.5px; border-collapse:collapse;"><thead><tr style="text-align:left; color:#666;"><th>Time</th><th>Actor</th><th>IP</th><th>Action</th></tr></thead><tbody>' + evRows + '</tbody></table>'
       + (d.events.length > 20 ? '<p style="color:#999; font-size:12px; margin-top:6px;">Showing first 20 of ' + d.events.length + ' matched events.</p>' : '')
@@ -148,7 +193,7 @@ function renderDetections(detectionsRaw) {
       + '</div>';
   });
   if (echoStarted) htmlOut += '</details>';
-  el.innerHTML = htmlOut;
+  el.innerHTML = coverageMatrixHtml(detectionsRaw) + htmlOut;
   el.querySelectorAll(".detection-item").forEach(function(item){
     var toggle = item.querySelector(".detection-toggle");
     var body = item.querySelector(".detection-events");
@@ -446,7 +491,12 @@ function renderPlainSummary(list, detections){
   if (pct(cov.time) < 80) warn.push("only <b>"+pct(cov.time)+"%</b> have a usable timestamp — timeline & time-window correlation are partial");
   if (pct(cov.actor) < 50) warn.push("only <b>"+pct(cov.actor)+"%</b> name a user — identity correlation is limited");
   if (pct(cov.ip) < 50) warn.push("only <b>"+pct(cov.ip)+"%</b> have an IP — network correlation is limited");
-  var covHtml = "<div class='plain-h'>What this data can (and can't) tell you</div>"
+  var _sup=0; if ((ORG_PROFILE.adminAccounts.length+ORG_PROFILE.adminHosts.length+ORG_PROFILE.scannerIps.length+ORG_PROFILE.devSubnets.length+MEMORY_FP.size)>0) {
+    list.forEach(function(r){ var x=severityExplain(r); if(x.verdict==="info" && /org profile|False Positive before/.test(x.reason)) _sup++; }); }
+  var supHtml = _sup ? "<div class='plain-h'>Filtered by your org profile</div><div class='plain-cov'><b>"+_sup.toLocaleString()+"</b> event"+(_sup===1?"":"s")+" looked suspicious but match your org profile (trusted admins / authorized scanners / dev networks) or a past False-Positive verdict, so they're shown as normal. Hard indicators (credential dumping, malware, C2) are never filtered this way. Hover any event's badge to see the exact reason.</div>" : "";
+  var _tiN = Object.keys(TRUSTED_INTERNAL).length ? list.filter(function(r){ return isTrustedInternal(r) && severityOf(r)==="info" && !HARD_INDICATOR_RE.test(((r.action||"")+" "+rawStr(r)).toLowerCase()); }).length : 0;
+  var tiHtml = _tiN ? "<div class='plain-cov' style='margin-bottom:8px'>\u2714 <b>"+_tiN.toLocaleString()+"</b> event"+(_tiN===1?"":"s")+" from your trusted internal sources were marked <b>expected</b> and kept out of incidents (hard indicators still flag).</div>" : "";
+  var covHtml = tiHtml + supHtml + "<div class='plain-h'>What this data can (and can't) tell you</div>"
     + "<div class='plain-cov'>Coverage: <b>"+pct(cov.time)+"%</b> time · <b>"+pct(cov.actor)+"%</b> user · <b>"+pct(cov.ip)+"%</b> IP · <b>"+pct(cov.host)+"%</b> host."
     + (warn.length ? " <span class='plain-warn'>\u26a0 "+warn.join("; ")+". Some events can't be fully correlated — don't read absence of a link as absence of activity.</span>" : " Good coverage across the key fields.")
     + "</div>";
@@ -502,7 +552,7 @@ function renderSummary(list, detections) {
     ["Latest event", latest],
     ["Detections found", detections.length]
   ].map(function(row){
-    return '<div class="summary-row"><span>'+row[0]+'</span><span>'+row[1]+'</span></div>';
+    return '<div class="summary-row"><span>'+esc(row[0])+'</span><span>'+esc(row[1])+'</span></div>';   // source name can come from a loaded case file
   }).join("");
 
   var sevRows = ''
@@ -511,20 +561,20 @@ function renderSummary(list, detections) {
     + '<div class="summary-row"><span>Low severity events</span><span class="summary-badge low">'+lowCount+'</span></div>';
 
   var actorList = actorsTop.length
-    ? actorsTop.map(function(a){ return '<li><span>'+a.key+'</span><span>'+a.count+'</span></li>'; }).join("")
+    ? actorsTop.map(function(a){ return '<li><span>'+esc(a.key)+'</span><span>'+a.count+'</span></li>'; }).join("")
     : '<li><span>No actor data</span></li>';
   var actionList = actionsTop.length
-    ? actionsTop.map(function(a){ return '<li><span>'+a.key+'</span><span>'+a.count+'</span></li>'; }).join("")
+    ? actionsTop.map(function(a){ return '<li><span>'+esc(a.key)+'</span><span>'+a.count+'</span></li>'; }).join("")
     : '<li><span>No action data</span></li>';
   var ipList = ipsTop.length
-    ? ipsTop.map(function(a){ return '<li><span>'+a.key+'</span><span>'+a.count+'</span></li>'; }).join("")
+    ? ipsTop.map(function(a){ return '<li><span>'+esc(a.key)+'</span><span>'+a.count+'</span></li>'; }).join("")
     : '<li><span>No IP data</span></li>';
 
   var topDetections = detections.slice().sort(function(a,b){
     var order = {high:0, medium:1, low:2};
     return order[a.rule.sev] - order[b.rule.sev];
   }).slice(0, 5).map(function(d){
-    return '<li style="cursor:pointer;" class="summary-jump-detection"><span>'+d.rule.title+'</span><span class="summary-badge '+d.rule.sev+'">'+d.rule.sev.toUpperCase()+' &middot; '+d.events.length+'</span></li>';
+    return '<li style="cursor:pointer;" class="summary-jump-detection"><span>'+esc(d.rule.title)+'</span><span class="summary-badge '+d.rule.sev+'">'+d.rule.sev.toUpperCase()+' &middot; '+d.events.length+'</span></li>';
   }).join("") || '<li><span>No suspicious patterns detected</span></li>';
 
   var stages = {};
@@ -550,6 +600,15 @@ function renderSummary(list, detections) {
 
 /* ---------- Tab switching ---------- */
 // ---- click-to-pivot: click any IP/user anywhere -> filter to its events with a clear chip ----
+
+
+
+
+
+
+
+
+
 
 
 

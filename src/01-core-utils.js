@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 01-core-utils.js
  * Core helpers: time formatting, field-key maps, object flattening, IOC/type guards, inline-worker bootstrap.
+ *
+ * In plain English: Start here. Small building blocks everything else uses: turning timestamps into readable text, flattening nested JSON so any field is easy to find, and booting the background worker. Nothing security-specific yet — just plumbing.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 /* ===== Inline Web Worker bootstrap =====
@@ -89,6 +91,10 @@ function flatOf(ev){
 function rawStr(e){
   if (e && e.__rawstr != null) return e.__rawstr;
   var s = JSON.stringify((e && e.raw) || {});
+  // Bound the text every rule regex scans. No legitimate event is >64 KB; a pathological one (a 60k-char
+  // field) would otherwise cost every rule a full pass, so cost grows with rule count. Capping keeps the
+  // worst case linear and small while leaving real events untouched.
+  if (s.length > 65536) s = s.slice(0, 65536);
   if (e && typeof e === "object") { try { Object.defineProperty(e,"__rawstr",{value:s,enumerable:false,configurable:true,writable:true}); } catch(_){ e.__rawstr=s; } }
   return s;
 }
@@ -152,6 +158,15 @@ function formatIndicators(r) {
 }
 
 /* ---------- Stage classification / XDR scoring ---------- */
+
+
+
+
+
+
+
+
+
 
 
 

@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 02-severity-stages.js
  * Severity rating + MITRE kill-chain stage classification.
+ *
+ * In plain English: Decides how bad an event looks (malicious / suspicious / info) and which attack stage it belongs to (Recon, Execution, Impact…). The kill-chain order lives here.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function severityRating(ev){
@@ -13,6 +15,28 @@ function severityRating(ev){
   if (/\bmedium\b/.test(sv)) return "suspicious";                 // Medium is still worth surfacing
   if (/\b(low|info|informational)\b/.test(sv)) return "info";     // source rated it low
   return null;
+}
+/* Remote-controlled text. Anyone on the internet can make these fields contain any word ("malicious",
+   "c2", "malware") without ever touching our systems: a URL they request, a referrer, a user-agent, a DNS
+   name they register, an email subject they write. A verdict word found ONLY there is the attacker's
+   choice of name, not evidence. (This exact flaw made referrer spam to "malicious-spam-site.com" a P1.)
+   Fields written by a security tool (signature, event_type) or by our own host (command_line, process,
+   image) still count: to put "mimikatz" in a process list, someone has to be running it on our machine. */
+var REMOTE_TEXT_KEYS = /^(url|uri|request|request_uri|requesturi|uri_path|path|query|query_string|querystring|referer|referrer|ref|user_agent|useragent|ua|http_user_agent|cs_uri_stem|cs_uri_query|cs_referer|cs_user_agent|dns|dns_query|dnsquery|qname|query_name|destination_domain|dest_domain|domain|subject|email_subject|sender|from|reply_to)$/i;
+function isWebRequestAction(a){ return /^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|CONNECT|TRACE|PROPFIND)\s/i.test(String(a || "")); }
+function verdictText(ev) {
+  var raw = ev.raw || {};
+  var web = isWebRequestAction(ev.action) || raw.method || raw.uri;
+  var strip = function (o, depth) {
+    if (!o || typeof o !== "object" || depth > 4) return o;
+    if (Array.isArray(o)) return o.map(function (x) { return strip(x, depth + 1); });
+    var out = {};
+    for (var k in o) { if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+      if (REMOTE_TEXT_KEYS.test(k) || (web && /^(host|http_host|server_name|vhost)$/i.test(k))) continue;
+      out[k] = strip(o[k], depth + 1); }
+    return out;
+  };
+  return ((web ? "" : (ev.action || "")) + " " + JSON.stringify(strip(raw, 0))).toLowerCase();
 }
 /* severityExplain returns BOTH the verdict and the reason, walking the SAME fixed order of checks
    severityOf has always used. Every verdict the tool shows is therefore checkable: the analyst can
@@ -31,15 +55,41 @@ function severityExplain(ev) {
   var text = ((ev.action || "") + " " + JSON.stringify(ev.raw || {})).toLowerCase();
   var risk = (ev.raw && ev.raw.risk != null && !isNaN(+ev.raw.risk)) ? +ev.raw.risk : null;
   var rating = severityRating(ev);
-  var _hm = text.match(/\bmalicious\b|\bmalware\b|\bbackdoor\b|\btrojan\b|\bransom|\bc2\b|\bexploit\b|mimikatz|sekurlsa|cobalt ?strike|meterpreter|comsvcs.*minidump|lsass.*(dump|minidump)|procdump.*lsass/);
+  var _vt = verdictText(ev);
+  var _hm = _vt.match(/\bmalicious\b|\bmalware\b|\bbackdoor\b|\btrojan\b|\bransom|\bc2\b|\bexploit\b/) ||
+            text.match(/mimikatz|sekurlsa|cobalt ?strike|meterpreter|comsvcs.*minidump|lsass.*(dump|minidump)|procdump.*lsass|mimilsa\.log|kiwissp/);
   if (_hm) return R("malicious", "hard indicator in the event text: '"+_hm[0].slice(0,40)+"'");
+  // High-fidelity, field-based rules that opt in (verdict:true) also set the event's verdict, so the
+  // Timeline column and the Detections tab never disagree about the same event.
+  for (var _ri = 0; _ri < MITRE_RULES.length; _ri++) { var _vr = MITRE_RULES[_ri];
+    if (_vr && _vr.verdict && _vr.match && !_vr.meta) { try { if (_vr.match(ev)) return R(_vr.sev === "high" ? "malicious" : "suspicious", "matched high-fidelity rule: " + _vr.name); } catch (_x) {} } }
+  var _ti = (Object.keys(TRUSTED_INTERNAL).length) ? isTrustedInternal(ev) : "";
+  if (_ti) {
+    // Trust covers PROBE/TEST traffic (scans, injection tests, admin tooling) — never EVIDENCE OF COMPROMISE.
+    // Web shells, reverse shells, C2 frameworks, exploit payloads, pass-the-hash, exfil tunnels and
+    // credential dumping stay malicious whoever the source is; a compromised trusted host is how attackers hide.
+    var _phT = payloadHits((ev.action || "") + " " + JSON.stringify(ev.raw || {}));
+    var _compromise = _phT.some(function(sg){ return COMPROMISE_SIGS[sg.id]; });
+    if (!HARD_INDICATOR_RE.test(text) && !_compromise) return R("info", "expected \u2014 from trusted internal source '"+_ti+"' ("+TRUSTED_INTERNAL[_ti]+"); probe/test-class activity with no compromise evidence");
+  }   // NEVER downgraded by profile
   if (rating === "malicious") return R("malicious", "the source rated it Critical / severity level \u2265 10");
+  var _pc = profileContext(ev);
   var _ph = payloadHits((ev.action || "") + " " + JSON.stringify(ev.raw || {}));
   var _phHigh = _ph.filter(function(s){ return s.sev === "high"; });
+  // authorized scanners send attack payloads on purpose — that's their job, not an intrusion
+  if (_pc.scanner && (_ph.length || ev.attackTag || ev.isScanner || /nikto|sqlmap|nmap|masscan|nessus|acunetix|scan|probe/.test(text))) return R("info", "attack-style traffic from an AUTHORIZED SCANNER in your org profile \u2014 expected, shown as normal");
+  // developers legitimately hit localhost / private services with curl, SSRF-looking URLs, dev ports —
+  // only when the TARGET is local/private; payloads aimed at external hosts from a dev net stay flagged
+  var _tgt = (String(ev.action||"")+" "+(ev.urls||[]).join(" ")+" "+[_f.destinationip,_f.dest_ip,_f.dstip,_f.destip,_f.url,_f.uri,_f.request,_f.request_uri,_f.host,_f.hostname].filter(Boolean).join(" ")).toLowerCase();   // DESTINATION only — not the dev box's own source IP
+  if (_pc.devNet && /localhost|127\.0\.0\.1|\[::1\]|\b10\.\d+\.\d+\.\d+|\b192\.168\.\d+\.\d+|\b172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|:(3000|3001|4200|5000|5173|8000|8080|8888|9000)\b/.test(_tgt)) return R("info", "dev tooling against LOCAL/PRIVATE services from a DEV NETWORK in your org profile \u2014 expected build/test activity (attacks aimed at external hosts are still flagged)");
   if (_phHigh.length) return R("malicious", "high-severity attack payload signature: "+_phHigh.map(function(x){return x.name;}).slice(0,2).join(", "));
   if (risk != null && risk >= 80) return R("malicious", "source risk score "+risk+" (\u2265 80)");
   if (typeof ev.severity === "number" && ev.severity >= 7) return R("malicious", "source severity "+ev.severity+" (\u2265 7)");
   if (ev.attackTag && ev.attackTag !== "Sensitive Path Probe" && ev.attackTag !== "WordPress Probe") return R("malicious", "web attack pattern in the request: "+ev.attackTag);
+  // trusted-context downgrades apply ONLY to the suspicious tier (everything above this line stays)
+  if (_pc.fpMemory) return R("info", "you marked this entity a False Positive before \u2014 suspicious-tier activity from it is shown as normal (malicious indicators still fire)");
+  if ((_pc.adminActor || _pc.adminHost) && ADMIN_TOOLING_RE.test(text)) return R("info", "admin tooling from a TRUSTED ADMIN "+(_pc.adminActor?"account":"host")+" in your org profile \u2014 expected admin work (hard indicators would still fire)");
+  if (_pc.devNet && DEV_TOOLING_RE.test(text)) return R("info", "developer tooling from a DEV NETWORK in your org profile \u2014 expected build/test activity");
   if (risk != null && risk >= 50) return R("suspicious", "source risk score "+risk+" (50\u201379)");
   if (typeof ev.severity === "number" && ev.severity >= 4) return R("suspicious", "source severity "+ev.severity+" (4\u20136)");
   if (ev.attackTag || ev.isScanner) return R("suspicious", ev.isScanner ? "request came from a known scanner user-agent" : "probing pattern in the request: "+ev.attackTag);
@@ -49,7 +99,7 @@ function severityExplain(ev) {
     if (dq && (isRareTld(dq)||looksDGA(dq))) return R("suspicious", "DNS query to a "+(looksDGA(dq)?"DGA-looking":"rare-TLD")+" domain: "+dq);
     if (/msie [67]\.0|python-requests|\bcurl\b|\bwget\b/i.test(ua)) return R("suspicious", "unusual HTTP user-agent: "+String(ua).slice(0,40));
     if (/gate\.php|\/upload\.php/i.test(ev.action||"")) return R("suspicious", "request to a known C2/dropper-style endpoint (gate.php / upload.php)"); }
-  var _sm = text.match(/\bsuspicious\b|brute|traversal|injection|\bxss\b|nikto|sqlmap|nmap|masscan|probe|unexpected|anomal|unauthorized|denied|\bfail(ed)?\b|powershell.*(-enc|-e |-encodedcommand|-nop|-w hidden|hidden)|regsvr32.*(scrobj|\/i:http)|rundll32.*(javascript|minidump)|certutil.*-urlcache|currentversion\\run|\bpersistence\b|\.hta\b|whoami|net user .*\/add/);
+  var _sm = text.match(/\bsuspicious\b|brute|traversal|injection|\bxss\b|nikto|sqlmap|nmap|masscan|probe|unexpected|anomal|unauthorized|denied|\bfail(ed)?\b|powershell.*(-enc|-e |-encodedcommand|-nop|-w hidden|hidden)|regsvr32.*(scrobj|\/i:http)|rundll32.*(javascript|minidump)|certutil.*-urlcache|currentversion\\run|\bpersistence\b|\.hta\b|whoami|net user .*\/add|wevtutil|clear-eventlog|audit log was cleared|log file was cleared|shadowcopy delete|vssadmin.*delete|deletejournal/);
   if (_sm) return R("suspicious", "suspicious keyword in the event text: '"+_sm[0].slice(0,40)+"'");
   return R("info", "no indicators matched \u2014 looks like normal telemetry");
 }
@@ -146,6 +196,15 @@ function severityColor(score) {
 }
 
 /* ---------- GuardDuty parser ---------- */
+
+
+
+
+
+
+
+
+
 
 
 

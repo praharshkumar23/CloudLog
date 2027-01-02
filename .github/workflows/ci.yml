@@ -1,5 +1,6 @@
 name: CI
 
+# single-line trigger: immune to the indentation problems that break pasted YAML
 on: [push, pull_request]
 
 jobs:
@@ -18,5 +19,33 @@ jobs:
         run: node tests/worker_test.js index.html
       - name: Detection smoke
         run: node tests/detection_smoke.js index.html
+      - name: Sigma import
+        run: node tests/sigma_import.js index.html
+      - name: ATT&CK coverage matrix
+        run: node tests/attack_coverage.js index.html
+      - name: Org profile / FP memory
+        run: node tests/org_profile.js index.html
+      - name: C2 beaconing analysis
+        run: node tests/beacon_detection.js index.html
+      - name: Stateful sequences
+        run: node tests/stateful_sequences.js index.html
+      - name: XSS render safety
+        run: node tests/xss_render.js index.html
+      - name: MCP server (protocol test)
+        run: node tests/mcp_server.js index.html
+      - name: Security hardening (ReDoS, auth KDF, CSP)
+        run: node tests/security_hardening.js index.html
+      - name: Case-file validation
+        run: node tests/case_file_validation.js index.html
+      - name: Threat-proxy hardening
+        run: node tests/proxy_hardening.js
+      - name: EVTX parser (Windows .evtx)
+        run: node tests/evtx_parser.js index.html
+      - name: README claims match the tree
+        run: node tests/readme_stats.js index.html
+      - name: Noise reduction (remote-text guard, outcome-aware triage, hub-identity guard)
+        run: node tests/noise_reduction.js index.html
+      - name: Audit fixes (Jan 2027 review)
+        run: node tests/audit_fixes.js index.html
       - name: Accuracy eval (optional)
         run: node tests/accuracy_eval.js index.html

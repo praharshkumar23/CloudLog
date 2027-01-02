@@ -1,0 +1,81 @@
+{
+  "generated": "2026-10-10T12:08:23.784Z",
+  "events": 57,
+  "coverage": {
+    "detected": 3,
+    "claimed": 3
+  },
+  "quiet": {
+    "events": 50,
+    "malicious": 0,
+    "detections": 0
+  },
+  "rows": [
+    {
+      "technique": "T1003.001",
+      "name": "LSASS memory dump (procdump / comsvcs)",
+      "events": 2,
+      "expected": [
+        "T1003"
+      ],
+      "fired": [
+        "T1003"
+      ],
+      "verdicts": {
+        "malicious": 2,
+        "suspicious": 0,
+        "info": 0
+      },
+      "result": "DETECTED"
+    },
+    {
+      "technique": "T1059.001",
+      "name": "PowerShell encoded command / download cradle",
+      "events": 1,
+      "expected": [
+        "T1059.001"
+      ],
+      "fired": [
+        "T1059.001"
+      ],
+      "verdicts": {
+        "malicious": 0,
+        "suspicious": 1,
+        "info": 0
+      },
+      "result": "DETECTED"
+    },
+    {
+      "technique": "T1070.001",
+      "name": "Clear Windows event logs",
+      "events": 3,
+      "expected": [
+        "SEQ-ANTIFORENSIC",
+        "T1070"
+      ],
+      "fired": [
+        "T1070.001",
+        "SEQ-ANTIFORENSIC"
+      ],
+      "verdicts": {
+        "malicious": 0,
+        "suspicious": 3,
+        "info": 0
+      },
+      "result": "DETECTED"
+    },
+    {
+      "technique": "T1082",
+      "name": "System information discovery (BLIND-SPOT PROBE)",
+      "events": 1,
+      "expected": [],
+      "fired": [],
+      "verdicts": {
+        "malicious": 0,
+        "suspicious": 0,
+        "info": 1
+      },
+      "result": "silent"
+    }
+  ]
+}

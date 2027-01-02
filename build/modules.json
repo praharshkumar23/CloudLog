@@ -4,6 +4,7 @@
   "03-source-normalizers.js",
   "04-detection-rules.js",
   "05-state-and-prefs.js",
+  "15-skill-map.js",
   "06-render.js",
   "07-investigation.js",
   "08-hunt.js",

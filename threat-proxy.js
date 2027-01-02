@@ -80,10 +80,10 @@ async function enrich(type, value) {
   }
   // OTX
   if (KEYS.otx) {
-    const seg = type === "ip" ? "IPv4/" + value : type === "domain" ? "domain/" + value : type === "hash" ? "file/" + value : type === "url" ? "url/" + encodeURIComponent(value) : null;
+    const seg = type === "ip" ? (value.indexOf(":") >= 0 ? "IPv6/" : "IPv4/") + value : type === "domain" ? "domain/" + value : type === "hash" ? "file/" + value : type === "url" ? "url/" + encodeURIComponent(value) : null;
     if (seg) { const r = await req("GET", "https://otx.alienvault.com/api/v1/indicators/" + seg + "/general", { "X-OTX-API-KEY": KEYS.otx });
       const pc = r.json && r.json.pulse_info && r.json.pulse_info.count;
-      results.push({ service: "OTX", found: r.status === 200, malicious: pc || 0, detail: (pc || 0) + " threat pulse(s)" + (r.json.pulse_info && r.json.pulse_info.pulses && r.json.pulse_info.pulses[0] ? " e.g. " + r.json.pulse_info.pulses[0].name : "") }); }
+      results.push({ service: "OTX", found: r.status === 200, malicious: null, detail: "mentioned in " + (pc || 0) + " OTX pulse(s), context only, not a verdict" + (r.json.pulse_info && r.json.pulse_info.pulses && r.json.pulse_info.pulses[0] ? " e.g. " + r.json.pulse_info.pulses[0].name : "") }); }
   }
   // urlscan (passive search)
   if (KEYS.urlscan && type !== "hash") {
@@ -140,22 +140,50 @@ async function enrich(type, value) {
   return data;
 }
 
+// ---- security posture ----
+// This proxy holds your API keys, so it must not become an open relay:
+//  * binds to 127.0.0.1 only (set HOST=0.0.0.0 deliberately if you really want LAN access)
+//  * CORS allows only localhost/file:// origins by default (ALLOWED_ORIGINS=https://you.github.io,... to add)
+//  * validates indicator type + format before anything reaches an upstream API
+//  * simple per-client rate limit so a stray script can't drain your quota
+const HOST = process.env.HOST || "127.0.0.1";
+const ALLOWED = (process.env.ALLOWED_ORIGINS || "").split(",").map(x => x.trim()).filter(Boolean);
+function originOk(o){
+  if (!o || o === "null") return true;                                       // file:// pages send Origin: null
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o)) return true;
+  return ALLOWED.includes(o);
+}
+const VALID = {
+  ip:     v => /^(\d{1,3}\.){3}\d{1,3}$/.test(v) || /^[0-9a-f:]{3,45}$/i.test(v),
+  domain: v => /^(?=.{1,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/i.test(v),
+  hash:   v => /^[a-f0-9]{32}$|^[a-f0-9]{40}$|^[a-f0-9]{64}$/i.test(v),
+  url:    v => { try { const x = new URL(v); return /^https?:$/.test(x.protocol) && v.length <= 2048; } catch (e) { return false; } }
+};
+const hits = new Map();
+function rateLimited(ip){ const now = Date.now(); const arr = (hits.get(ip) || []).filter(t => now - t < 60000); arr.push(now); hits.set(ip, arr); return arr.length > 60; }
+
 http.createServer(async (rq, rs) => {
-  rs.setHeader("Access-Control-Allow-Origin", "*");
-  rs.setHeader("Access-Control-Allow-Headers", "*");
+  const origin = rq.headers.origin;
+  if (!originOk(origin)) { rs.writeHead(403); return rs.end(JSON.stringify({ error: "origin not allowed" })); }
+  if (origin) rs.setHeader("Access-Control-Allow-Origin", origin); rs.setHeader("Vary", "Origin");
+  rs.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  rs.setHeader("X-Content-Type-Options", "nosniff");
   if (rq.method === "OPTIONS") { rs.writeHead(204); return rs.end(); }
+  if (rq.method !== "GET") { rs.writeHead(405); return rs.end(); }
+  if (rateLimited(rq.socket.remoteAddress || "?")) { rs.writeHead(429); return rs.end(JSON.stringify({ error: "rate limited (60/min)" })); }
   const u = new URL(rq.url, "http://localhost");
   if (u.pathname === "/health") { rs.writeHead(200, { "Content-Type": "application/json" }); return rs.end(JSON.stringify({ ok: true, services: Object.keys(KEYS).filter(k => KEYS[k]).concat(GEO_ENABLED ? ["geo"] : []) })); }
   if (u.pathname === "/enrich") {
     const type = u.searchParams.get("type"), value = u.searchParams.get("value");
     if (!type || !value) { rs.writeHead(400); return rs.end(JSON.stringify({ error: "type and value required" })); }
+    if (!VALID[type] || !VALID[type](value)) { rs.writeHead(400); return rs.end(JSON.stringify({ error: "invalid indicator for type " + type })); }
     try { const data = await enrich(type, value); rs.writeHead(200, { "Content-Type": "application/json" }); rs.end(JSON.stringify(data)); }
     catch (e) { rs.writeHead(500); rs.end(JSON.stringify({ error: String(e.message) })); }
     return;
   }
   rs.writeHead(404); rs.end("not found");
-}).listen(PORT, () => {
+}).listen(PORT, HOST, () => {
   const on = Object.keys(KEYS).filter(k => KEYS[k]);
-  console.log("CloudLog threat-proxy on http://localhost:" + PORT);
+  console.log("CloudLog threat-proxy on http://" + HOST + ":" + PORT + (HOST === "127.0.0.1" ? "  (localhost only)" : "  (WARNING: reachable from the network)"));
   console.log("Active services:", on.length ? on.join(", ") : "NONE (set VT_KEY / ABUSEIPDB_KEY / OTX_KEY / URLSCAN_KEY / GSB_KEY / GREYNOISE_KEY / SHODAN_KEY / ABUSECH_KEY — Geo/ASN works with no key)");
 });

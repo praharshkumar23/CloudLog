@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 14-auth-and-crypto.js
  * Access control, AES-256 case encryption, lock screen, locked-copy export, boot.
+ *
+ * In plain English: The access-code lock and the AES-256 case encryption. Read the comments here — they're honest that the lock is deterrence and only the encryption is a hard guarantee.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 var AUTH_KEY="cloudlog_auth_v1";
@@ -41,16 +43,38 @@ function decryptText(blob, pass){
 }
 /* --- code management --- */
 function authIsConfigured(){ var a=__authStore(); return !!(a&&a.adminHash); }
-function authSetupAdmin(code){ return sha256Hex(code).then(function(h){ var a=__authStore()||{codes:[]}; a.adminHash=h; a.codes=a.codes||[]; __authSave(a); }); }
-function authAddCode(label, code){ return sha256Hex(code).then(function(h){ var a=__authStore(); if(!a) return; a.codes.push({label:label||"analyst", hash:h, created:new Date().toISOString()}); __authSave(a); }); }
+/* Access-code verifiers are salted PBKDF2-SHA256 (210k iterations), not bare SHA-256: a 6-character code
+   hashed with plain SHA-256 cracks in seconds from a locked copy; PBKDF2 with a per-code salt makes offline
+   guessing ~200,000x slower. Legacy bare-SHA-256 records are still verified and upgraded on first login. */
+var AUTH_MIN_CODE = 8;
+function pbkdfHex(code, saltHex){
+  var enc=new TextEncoder(); var salt=new Uint8Array(saltHex.match(/.{2}/g).map(function(h){return parseInt(h,16);}));
+  return crypto.subtle.importKey("raw", enc.encode(code), "PBKDF2", false, ["deriveBits"]).then(function(km){
+    return crypto.subtle.deriveBits({name:"PBKDF2", salt:salt, iterations:210000, hash:"SHA-256"}, km, 256);
+  }).then(function(buf){ return Array.from(new Uint8Array(buf)).map(function(b){return b.toString(16).padStart(2,"0");}).join(""); });
+}
+function __newSaltHex(){ var a=new Uint8Array(16); crypto.getRandomValues(a); return Array.from(a).map(function(b){return b.toString(16).padStart(2,"0");}).join(""); }
+function __makeVerifier(code){ var salt=__newSaltHex(); return pbkdfHex(code, salt).then(function(h){ return { salt:salt, hash:h, kdf:"pbkdf2-sha256-210k" }; }); }
+function __checkVerifier(code, rec){
+  if(!rec) return Promise.resolve(false);
+  if(typeof rec==="string") return sha256Hex(code).then(function(h){ return h===rec; });                  // legacy bare SHA-256
+  if(rec.salt && rec.hash) return pbkdfHex(code, rec.salt).then(function(h){ return h===rec.hash; });
+  return Promise.resolve(false);
+}
+function authSetupAdmin(code){ if(String(code||"").length<AUTH_MIN_CODE) return Promise.reject(new Error("Access code must be at least "+AUTH_MIN_CODE+" characters.")); return __makeVerifier(code).then(function(v){ var a=__authStore()||{codes:[]}; a.adminHash=v; a.codes=a.codes||[]; __authSave(a); }); }
+function authAddCode(label, code){ if(String(code||"").length<AUTH_MIN_CODE) return Promise.reject(new Error("Access code must be at least "+AUTH_MIN_CODE+" characters.")); return __makeVerifier(code).then(function(v){ var a=__authStore(); if(!a) return; a.codes.push({label:label||"analyst", hash:v, created:new Date().toISOString()}); __authSave(a); }); }
 function authRevokeCode(idx){ var a=__authStore(); if(a&&a.codes[idx]){ a.codes.splice(idx,1); __authSave(a); } }
 function authListCodes(){ var a=__authStore(); return (a&&a.codes)||[]; }
 function authVerify(code){
   var a=__authStore(); if(!a) return Promise.resolve({ok:true, role:"open"});
-  return sha256Hex(code).then(function(h){
-    if(h===a.adminHash) return {ok:true, role:"admin"};
-    if((a.codes||[]).some(function(c){return c.hash===h;})) return {ok:true, role:"analyst"};
-    return {ok:false};
+  return __checkVerifier(code, a.adminHash).then(function(isAdmin){
+    if(isAdmin){ if(typeof a.adminHash==="string"){ return __makeVerifier(code).then(function(v){ a.adminHash=v; __authSave(a); return {ok:true, role:"admin"}; }); } return {ok:true, role:"admin"}; }
+    var codes=a.codes||[], i=0;
+    function next(){ if(i>=codes.length) return Promise.resolve({ok:false}); var c=codes[i++];
+      return __checkVerifier(code, c.hash).then(function(ok){ if(!ok) return next();
+        if(typeof c.hash==="string"){ return __makeVerifier(code).then(function(v){ c.hash=v; __authSave(a); return {ok:true, role:"analyst"}; }); }   // upgrade legacy record
+        return {ok:true, role:"analyst"}; }); }
+    return next();
   });
 }
 function authDisable(){ try{ if(typeof localStorage!=="undefined") localStorage.removeItem(AUTH_KEY); }catch(e){} }
@@ -91,7 +115,7 @@ function renderAuthPanel(){
     +'<div class="auth-row"><input id="auLabel" placeholder="Name / label (e.g. rahul-analyst)"/><input id="auCode" type="password" placeholder="Their login code (min 6 chars)"/><button class="btn btn-primary" id="auAddBtn">Create code</button></div>'
     +'<div class="auth-sub">Active analyst codes</div>'+rows
     +'<div class="auth-row" style="margin-top:10px;"><button class="btn btn-primary" id="auExport">📤 Export locked copy to share</button><button class="btn btn-outline" id="auLockNow">Lock now</button><button class="btn btn-outline" id="auDisable">Turn protection off</button></div>'
-    +'<div class="auth-note">Codes are stored only as SHA-256 hashes. Saved cases are encrypted with the code of whoever saves them (AES-256-GCM, PBKDF2 210k) — share the code with whoever must open the file. <b>Export locked copy</b> creates a shareable index.html that opens locked with these codes baked in (no loaded logs included).</div>';
+    +'<div class="auth-note">Codes are stored only as salted PBKDF2 hashes (210,000 rounds), never as the code itself. Saved cases are encrypted with the code of whoever saves them (AES-256-GCM, PBKDF2 210k) — share the code with whoever must open the file. <b>Export locked copy</b> creates a shareable index.html that opens locked with these codes baked in (no loaded logs included).</div>';
   var ab=document.getElementById("auAddBtn"); if(ab) ab.onclick=function(){ var l=(document.getElementById("auLabel")||{}).value||"", c=(document.getElementById("auCode")||{}).value||""; if(c.length<6){ alert("Use at least 6 characters."); return; } authAddCode(l,c).then(function(){ renderAuthPanel(); alert("Code created for "+(l||"analyst")+". Share it with them — they enter it on the lock screen."); }); };
   host.querySelectorAll(".au-revoke").forEach(function(b){ b.onclick=function(){ authRevokeCode(+this.getAttribute("data-i")); renderAuthPanel(); }; });
   var ln=document.getElementById("auLockNow"); if(ln) ln.onclick=function(){ AUTH_SESSION.unlocked=false; AUTH_SESSION.role="open"; AUTH_SESSION.code=""; showLock(); };
@@ -113,12 +137,12 @@ function buildLockedCopy(){
     ["mEvents","mActors","mIps","mDetections","navTotal"].forEach(function(id){ var e=doc.getElementById(id); if(e) e.textContent="0"; });
     var mS=doc.getElementById("mSource"); if(mS) mS.textContent="None";
     var mSp=doc.getElementById("mSpan"); if(mSp) mSp.textContent="—";
-    // bake the code config (SHA-256 hashes only) into the script so it opens locked on any machine
+    // bake the code config (salted PBKDF2 hashes only) into the script so it opens locked on any machine
     var sc=doc.getElementById("cloudlog-main"); if(!sc){ alert("Could not prepare file."); return; }
     var baked=JSON.stringify(store).replace(/</g,"\\u003c");
     sc.textContent=sc.textContent.replace(/var __BAKED_AUTH = [\s\S]*?;\/\*BAKE\*\//, "var __BAKED_AUTH = "+baked+";/*BAKE*/");
     downloadBlob("<!doctype html>\n"+doc.documentElement.outerHTML, "text/html", "cloudlog-locked.html");
-    alert("Exported cloudlog-locked.html. Share this file — it opens LOCKED and only your codes unlock it.\n\nBaked in: your admin + analyst codes (as SHA-256 hashes only).\nNot included: any loaded logs or cases.\n\nHonest note: a client-side lock is strong deterrence, not tamper-proof — the encryption on saved .clenc cases is the hard guarantee.");
+    alert("Exported cloudlog-locked.html. Share this file — it opens LOCKED and only your codes unlock it.\n\nBaked in: your admin + analyst codes (as salted PBKDF2 hashes only).\nNot included: any loaded logs or cases.\n\nHonest note: a client-side lock is strong deterrence, not tamper-proof — the encryption on saved .clenc cases is the hard guarantee.");
   }catch(e){ alert("Export failed: "+e.message); }
 }
 /* boot: show lock if configured (browser only) */

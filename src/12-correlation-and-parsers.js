@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 12-correlation-and-parsers.js
  * Incident correlation (union-find) + text parsers (syslog/CEF/kv/pcap).
+ *
+ * In plain English: The clever part: groups related events into incidents by shared IP/user/hash/session, and the stateful sequence engine that spots multi-step attacks. Also the text-format parsers.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function correlateChains(events, windowMs) {
@@ -14,7 +16,15 @@ function correlateChains(events, windowMs) {
   // union-find
   var parent = nodes.map(function (_, i) { return i; });
   function find(x) { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
-  function union(a, b) { parent[find(a)] = find(b); }
+  // Union-find is transitive: one coincidental shared IP between two 150-finding groups would fuse both into
+  // a hairball. A component may hold at most ONE GuardDuty finding group; links between different groups are
+  // not merged (the relationship still shows up under "Related incidents" via the shared indicator).
+  var group = nodes.map(function (n) { var g = null; n.keys.forEach(function (k) { if (k.indexOf("gdtype:") === 0) g = k; }); return g; });
+  function union(a, b) {
+    var ra = find(a), rb = find(b); if (ra === rb) return;
+    if (group[ra] && group[rb] && group[ra] !== group[rb]) return;
+    parent[ra] = rb; if (!group[rb]) group[rb] = group[ra];
+  }
   // index by key -> list of node indices
   var idx = {};
   nodes.forEach(function (n) { n.keys.forEach(function (k) { (idx[k] = idx[k] || []).push(n.i); }); });
@@ -30,16 +40,30 @@ function correlateChains(events, windowMs) {
   // Strong, specific pivots (public IP, file hash) can legitimately be shared by an
   // entire single-source attack, so give them a high cap. Domains/actors keep a tighter
   // cap since they're more likely to be shared infrastructure/NAT.
+  // Hub-identity guard: in any sizeable dataset a few identities are shared by design (a common admin or
+  // service account, a lab-wide test IP, NAT egress) rather than belonging to one attacker. An identity
+  // touching most of the environment's distinct hosts is that shared identity, not a single-source pivot,
+  // and correlating on it would swallow unrelated activity across the whole environment into one incident.
+  // Disqualify such a key outright, the same way an over-common destination key is disqualified below.
+  var totalHosts = {}; nodes.forEach(function (n) { var h = lookupKeys(flatOf(n.ev), ["computer_name", "computername", "computer", "host", "hostname", "dvc", "dvchost", "machinename"]); if (h) totalHosts[h] = 1; });
+  var hostTotal = Object.keys(totalHosts).length;
+  var HUB_HOST_THRESHOLD = Math.max(3, Math.ceil(hostTotal * 0.5));
+  function hostsTouchedBy(list) { var hs = {}; list.forEach(function (i) { var h = lookupKeys(flatOf(nodes[i].ev), ["computer_name", "computername", "computer", "host", "hostname", "dvc", "dvchost", "machinename"]); hs[h || "?"] = 1; }); return Object.keys(hs).length; }
   Object.keys(idx).forEach(function (k) {
     var list = idx[k];
-    var isSourceKey = k.indexOf("ip:") === 0 || k.indexOf("actor:") === 0 || k.indexOf("pguid:") === 0 || k.indexOf("logon:") === 0 || k.indexOf("sess:") === 0;
+    var isSourceKey = k.indexOf("ip:") === 0 || k.indexOf("actor:") === 0 || k.indexOf("pguid:") === 0 || k.indexOf("logon:") === 0 || k.indexOf("sess:") === 0 || k.indexOf("gdtype:") === 0;
+    // Generalized beyond actor/IP: a reused placeholder hash ("e10adc39...", MD5("123456") appearing
+    // across many synthetic records), a shared domain, or any other identifier touching most of the
+    // environment is a dataset artifact or shared value, not evidence those hosts belong to one incident.
+    var isIdentityKey = k.indexOf("ip:") === 0 || k.indexOf("actor:") === 0 || k.indexOf("hash:") === 0 || k.indexOf("dom:") === 0;
+    if (isIdentityKey && hostTotal > 1 && hostsTouchedBy(list) > HUB_HOST_THRESHOLD) return;  // shared identity, not a pivot
     // A destination indicator (domain / hash / url) shared across many DISTINCT sources is
     // shared infrastructure (a popular malicious referrer, CDN, common malware host) — merging
     // on it lumps unrelated attackers into one giant incident. Only source-based keys, or
     // destination keys touched by a handful of sources, are valid single-incident pivots.
     var srcCount = 0; var _ss = keySrc[k]; if (_ss) _ss.forEach(function (s) { if (s && s !== "?" && s !== "unknown") srcCount++; });
     if (!isSourceKey && srcCount > 6) return;
-    var strong = k.indexOf("ip:") === 0 || k.indexOf("hash:") === 0 || k.indexOf("pguid:") === 0 || k.indexOf("logon:") === 0 || k.indexOf("sess:") === 0;
+    var strong = k.indexOf("ip:") === 0 || k.indexOf("hash:") === 0 || k.indexOf("pguid:") === 0 || k.indexOf("logon:") === 0 || k.indexOf("sess:") === 0 || k.indexOf("gdtype:") === 0;
     var cap = strong ? Math.max(200, Math.floor(nodes.length * 0.9)) : Math.max(15, Math.floor(nodes.length * 0.15));
     if (list.length < 2 || list.length > cap) return;              // too rare or too common
     var withT = list.slice().sort(function (a, b) { return (nodes[a].t || 0) - (nodes[b].t || 0); });
@@ -93,7 +117,7 @@ function correlateChains(events, windowMs) {
 var BENIGN_DOMAIN = /(^|\.)(google|gstatic|googleapis|microsoft|windows|office|live|apple|icloud|amazonaws|cloudfront|akamai|cloudflare|azure|fastly|mozilla|ubuntu|debian|github|gvt1|doubleclick)\.[a-z.]+$/i;
 function buildLinkKeys(ev, ioc) {
   var keys = [];
-  if (ev.actor && ev.actor !== "unknown" && ev.actor !== "-" && classifyIp(ev.actor) !== "public") keys.push("actor:" + ev.actor);
+  if (ev.actor && ev.actor !== "unknown" && ev.actor !== "-" && classifyIp(ev.actor) !== "public") keys.push("actor:" + canonActor(ev.actor));
   ioc.ips.forEach(function (ip) { if (classifyIp(ip) === "public") keys.push("ip:" + ip); });
   ioc.hashes.forEach(function (h) { keys.push("hash:" + h); });
   ioc.domains.forEach(function (d) { if (!BENIGN_DOMAIN.test(d) && !/\.(local|lan|internal|corp|arpa)$/i.test(d)) keys.push("dom:" + d); });
@@ -115,6 +139,8 @@ function buildLinkKeys(ev, ioc) {
   var WELL_KNOWN_LUIDS = { "0x3e7":1,"0x3e4":1,"0x3e5":1,"0x3e6":1,"0x0":1,"0":1,"999":1,"998":1,"997":1,"996":1 };
   if (lg) { var cleanLg = String(lg).toLowerCase().trim(); if (!WELL_KNOWN_LUIDS[cleanLg]) keys.push("logon:" + hostPfx + cleanLg); }
   if (sid && String(sid) !== "0") keys.push("sess:" + (hostPfx + String(sid)));
+  if (hostPfx && severityOf(ev) !== "info") keys.push("hsig:" + hostPfx + classifyStage(ev));
+  if (ev.source === "GuardDuty" && ev.action) keys.push("gdtype:" + String(ev.action).toLowerCase());
   return keys;
 }
 
@@ -153,6 +179,182 @@ function pcap_tcpHdr(dv,o){ return ((dv.getUint8(o+12)>>4)&0x0f)*4; }
 function isRareTld(d){ return /\.(top|xyz|tk|gq|ml|cf|ga|work|click|country|kim|loan|men|zip|mov)$/i.test(String(d||"")); }
 function looksDGA(d){ var labels=String(d||"").split("."); for(var i=0;i<labels.length-1;i++){ var l=labels[i].toLowerCase(); if(l.length>=10){ var digits=(l.match(/[0-9]/g)||[]).length, vowels=(l.match(/[aeiou]/g)||[]).length; if(digits>=2 || vowels/l.length<0.25) return true; } } return false; }
 // Parse a classic libpcap capture (ArrayBuffer) into normalized events.
+/* ================= EVTX parser (Windows Event Log .evtx, in the browser, zero deps) =================
+   Why: Windows exports logs as .evtx — a binary format. Every other triage tool (Chainsaw, Hayabusa)
+   needs an installed binary to read it. This lets an analyst drop the raw .evtx straight into CloudLog.
+   Format (per libyal / python-evtx): 4 KB file header "ElfFile\0", then 64 KB chunks "ElfChnk\0", each
+   holding event records (magic 0x2a2a0000) whose body is Binary XML: a token stream that references
+   TEMPLATES (the XML structure) and fills them from a SUBSTITUTION ARRAY (the per-event values).
+   Output: one flat JSON object per event (System fields + EventData/Data Name=... pairs). Fail-safe:
+   a bad record is skipped, never fatal. */
+function parseEvtx(buf) {
+  var dv = new DataView(buf), u8 = new Uint8Array(buf);
+  function magic(off, s){ for (var i=0;i<s.length;i++){ if (u8[off+i] !== s.charCodeAt(i)) return false; } return true; }
+  if (buf.byteLength < 4096 + 512 || !magic(0, "ElfFile\0")) return { err: "Not an EVTX file (missing ElfFile header)." };
+  function u16(o){ return dv.getUint16(o, true); } function u32(o){ return dv.getUint32(o, true); }
+  function i8(o){ return dv.getInt8(o); } function i16(o){ return dv.getInt16(o, true); } function i32(o){ return dv.getInt32(o, true); }
+  function u64n(o){ return u32(o+4) * 4294967296 + u32(o); }                       // Number (ok for FILETIME/ids)
+  function i64n(o){ var hi = i32(o+4), lo = u32(o); return hi * 4294967296 + lo; }
+  function utf16(o, nchars){ var s = ""; for (var i=0;i<nchars;i++){ var c = u16(o+2*i); if (c === 0) break; s += String.fromCharCode(c); } return s; }
+  function ansi(o, n){ var s=""; for (var i=0;i<n;i++){ var c=u8[o+i]; if(!c) break; s+=String.fromCharCode(c);} return s; }
+  function hex(o, n){ var s=""; for (var i=0;i<n;i++){ s += (u8[o+i]<256? (u8[o+i]<16?"0":"") + u8[o+i].toString(16) : ""); } return s; }
+  function filetime(o){ var ft = u64n(o); if (!ft) return null; var ms = ft / 10000 - 11644473600000; var d = new Date(ms); return isNaN(d.getTime()) ? null : d.toISOString(); }
+  function guid(o){ var h = function(a,b){ var s=""; for (var i=a;i<b;i++) s+=(u8[o+i]<16?"0":"")+u8[o+i].toString(16); return s; };
+    return "{" + [ (u32(o)>>>0).toString(16).padStart(8,"0"), u16(o+4).toString(16).padStart(4,"0"), u16(o+6).toString(16).padStart(4,"0"), h(8,10), h(10,16) ].join("-") + "}"; }
+  function sid(o, n){ if (n < 8) return hex(o,n); var rev = u8[o], cnt = u8[o+1]; var auth = 0; for (var i=2;i<8;i++) auth = auth*256 + u8[o+i]; var s = "S-"+rev+"-"+auth; for (var j=0;j<cnt && 8+4*j+4<=n;j++) s += "-" + u32(o+8+4*j); return s; }
+  function systemtime(o){ var y=u16(o),m=u16(o+2),d=u16(o+6),H=u16(o+8),M=u16(o+10),S=u16(o+12),ms=u16(o+14); try{ return new Date(Date.UTC(y,m-1,d,H,M,S,ms)).toISOString(); }catch(e){ return null; } }
+
+  // --- value decoding (substitution array entries and inline Value tokens) ---
+  function decodeValue(type, o, size, ctx){
+    switch (type) {
+      case 0x00: return null;
+      case 0x01: return utf16(o, size/2);
+      case 0x02: return ansi(o, size);
+      case 0x03: return i8(o);              case 0x04: return u8[o];
+      case 0x05: return i16(o);             case 0x06: return u16(o);
+      case 0x07: return i32(o);             case 0x08: return u32(o);
+      case 0x09: return i64n(o);            case 0x0a: return u64n(o);
+      case 0x0b: return dv.getFloat32(o,true); case 0x0c: return dv.getFloat64(o,true);
+      case 0x0d: return u32(o) !== 0;
+      case 0x0e: return hex(o, size);
+      case 0x0f: return guid(o);
+      case 0x10: return size === 8 ? u64n(o) : u32(o);
+      case 0x11: return filetime(o);
+      case 0x12: return systemtime(o);
+      case 0x13: return sid(o, size);
+      case 0x14: return "0x" + (u32(o)>>>0).toString(16);
+      case 0x15: return "0x" + (u32(o+4)>>>0).toString(16).padStart(8,"0") + (u32(o)>>>0).toString(16).padStart(8,"0");
+      case 0x21: { var sub = []; parseFragment(o, o+size, ctx, sub); return { __nodes: sub }; }      // nested BinXML
+      case 0x81: { var arr=[], p=o, end=o+size; while (p < end){ var s2=""; while (p+1 < end){ var c=u16(p); p+=2; if(!c) break; s2+=String.fromCharCode(c);} arr.push(s2);} return arr.join(", "); }
+      default:
+        if (type & 0x80) return hex(o, size);                                   // other arrays: raw hex
+        return hex(o, size);
+    }
+  }
+
+  // --- chunk-scoped caches: name strings + template definitions are stored once per chunk ---
+  function readName(ctx, off){                 // off = chunk-relative offset of a name string
+    if (ctx.names[off] !== undefined) return ctx.names[off];
+    var a = ctx.base + off; var len = u16(a+6); var s = utf16(a+8, len);
+    ctx.names[off] = { str: s, size: 8 + len*2 + 2 }; return ctx.names[off];
+  }
+  function parseTemplateDef(ctx, off){         // returns {nodes, size} ; off chunk-relative to definition start
+    if (ctx.templates[off]) return ctx.templates[off];
+    var a = ctx.base + off; var dataLen = u32(a + 20); var start = a + 24, end = start + dataLen;
+    var nodes = []; parseFragment(start, end, ctx, nodes, true);
+    var def = { nodes: nodes, size: 24 + dataLen }; ctx.templates[off] = def; return def;
+  }
+
+  // --- BinXML token stream -> node tree ---
+  // node: { n:name, a:{attr:value}, c:[children], t:text } ; placeholders during template parse: { sidx:index, opt:bool }
+  // (named sidx, not sub: every JS string has a legacy .sub() method, so `str.sub !== undefined` is a trap)
+  function parseFragment(pos, end, ctx, out, inTemplate){
+    var stack = [ { c: out } ];
+    function cur(){ return stack[stack.length-1]; }
+    while (pos < end) {
+      var tok = u8[pos], base = tok & 0x0f, more = (tok & 0x40) !== 0;
+      if (tok === 0x00) { pos++; break; }                                       // EOF
+      if (tok === 0x0f) { pos += 4; continue; }                                 // FragmentHeader
+      if (base === 0x01) {                                                      // OpenStartElement
+        var hasAttrs = more; var size = u32(pos+3); var nameOff = u32(pos+7); pos += 11;
+        // byte-verified layout: [inline name string] comes BEFORE the attribute-list length
+        var nm = readName(ctx, nameOff); if (nameOff === pos - ctx.base) pos += nm.size;   // inline name string
+        if (hasAttrs) { pos += 4; }                                             // attribute list length
+        var el = { n: nm.str, a: {}, c: [] };
+        cur().c.push(el); stack.push(el);
+        // attributes
+        if (hasAttrs) { while (pos < end && (u8[pos] & 0x0f) === 0x06) {
+          var aNameOff = u32(pos+1); pos += 5; var an = readName(ctx, aNameOff); if (aNameOff === pos - ctx.base) pos += an.size;
+          var vt = u8[pos];
+          if ((vt & 0x0f) === 0x05) { var t2 = u8[pos+1]; var l2 = (t2 === 0x01) ? u16(pos+2) : 0; el.a[an.str] = utf16(pos+4, l2); pos += 4 + l2*2; }
+          else if ((vt & 0x0f) === 0x0d || (vt & 0x0f) === 0x0e) { el.a[an.str] = { sidx: u16(pos+1), opt: (vt&0x0f)===0x0e, type: u8[pos+3] }; pos += 4; }
+          else if ((vt & 0x0f) === 0x08) { el.a[an.str] = String.fromCharCode(u16(pos+1)); pos += 3; }
+          else if ((vt & 0x0f) === 0x09) { var eo=u32(pos+1); pos+=5; var en=readName(ctx,eo); if(eo===pos-ctx.base) pos+=en.size; el.a[an.str]="&"+en.str+";"; }
+          else { pos++; }
+        } }
+        if (u8[pos] === 0x02) { pos++; continue; }                              // children follow
+        if (u8[pos] === 0x03) { pos++; stack.pop(); continue; }                 // empty element
+        continue;
+      }
+      if (tok === 0x04) { pos++; if (stack.length > 1) stack.pop(); continue; } // CloseElement
+      if (base === 0x05) { var t = u8[pos+1]; if (t === 0x01) { var l = u16(pos+2); cur().c.push({ t: utf16(pos+4, l) }); pos += 4 + l*2; } else { pos += 2; } continue; }
+      if (base === 0x0d || base === 0x0e) { cur().c.push({ sidx: u16(pos+1), opt: base === 0x0e, type: u8[pos+3] }); pos += 4; continue; }
+      if (base === 0x07) { var cl = u16(pos+1); cur().c.push({ t: utf16(pos+3, cl) }); pos += 3 + cl*2; continue; }
+      if (base === 0x08) { cur().c.push({ t: String.fromCharCode(u16(pos+1)) }); pos += 3; continue; }
+      if (base === 0x09) { var eo2=u32(pos+1); pos+=5; var en2=readName(ctx,eo2); if(eo2===pos-ctx.base) pos+=en2.size; cur().c.push({ t:"&"+en2.str+";" }); continue; }
+      if (tok === 0x0a) { pos += 5; continue; } if (tok === 0x0b) { var pl = u16(pos+1); pos += 3 + pl*2; continue; }
+      if (tok === 0x0c) {                                                       // TemplateInstance
+        var defOff = u32(pos+6); pos += 10;
+        var def = parseTemplateDef(ctx, defOff);
+        if (defOff === pos - ctx.base) pos += def.size;                        // definition was inline: skip past it
+        // substitution array
+        var count = u32(pos); pos += 4; var descs = []; for (var i=0;i<count;i++){ descs.push({ size: u16(pos), type: u8[pos+2] }); pos += 4; }
+        var vals = []; for (var j=0;j<count;j++){ var d = descs[j]; vals.push(decodeValue(d.type, pos, d.size, ctx)); pos += d.size; }
+        var inst = instantiate(def.nodes, vals);
+        for (var k=0;k<inst.length;k++) cur().c.push(inst[k]);
+        continue;
+      }
+      pos++;                                                                    // unknown token: skip a byte, stay alive
+    }
+    return pos;
+  }
+  function instantiate(nodes, vals){
+    var out = [];
+    for (var i=0;i<nodes.length;i++){
+      var nd = nodes[i];
+      if (nd.sidx !== undefined) { var v = vals[nd.sidx]; if (v === null || v === undefined) { if (!nd.opt) out.push({ t: "" }); continue; }
+        if (v && v.__nodes) { for (var q=0;q<v.__nodes.length;q++) out.push(v.__nodes[q]); } else out.push({ t: String(v) }); continue; }
+      if (nd.t !== undefined) { out.push(nd); continue; }
+      var el = { n: nd.n, a: {}, c: instantiate(nd.c, vals) };
+      for (var k in nd.a) { var av = nd.a[k]; if (av && typeof av === "object" && av.sidx !== undefined) { var sv = vals[av.sidx]; if (sv === null || sv === undefined) { if (!av.opt) el.a[k] = ""; } else el.a[k] = (sv && sv.__nodes) ? "" : String(sv); } else el.a[k] = av; }
+      out.push(el);
+    }
+    return out;
+  }
+  // --- tree -> flat event object (what CloudLog's normalizer wants) ---
+  function textOf(el){ var s=""; (el.c||[]).forEach(function(c){ if (c.t !== undefined) s += c.t; else if (c.n && !c.c.some(function(x){return x.n;})) s += textOf(c); }); return s; }
+  function flatten(root){
+    var ev = {}; var evEl = root.n === "Event" ? root : (root.c||[]).filter(function(x){return x.n==="Event";})[0] || root;
+    (evEl.c||[]).forEach(function(sec){
+      if (sec.n === "System") { (sec.c||[]).forEach(function(f){ if (!f.n) return;
+          if (f.n === "Provider") { ev.Provider = f.a.Name || f.a.Guid || ""; }
+          else if (f.n === "TimeCreated") { ev.TimeCreated = f.a.SystemTime || ""; }
+          else if (f.n === "Execution") { ev.ProcessID = f.a.ProcessID; ev.ThreadID = f.a.ThreadID; }
+          else if (f.n === "Security") { if (f.a.UserID) ev.SecurityUserID = f.a.UserID; }
+          else if (f.n === "Correlation") { if (f.a.ActivityID) ev.ActivityID = f.a.ActivityID; }
+          else { var tx = textOf(f); if (tx !== "") ev[f.n] = /^\d+$/.test(tx) ? +tx : tx; if (f.n==="EventID" && f.a.Qualifiers) ev.Qualifiers = f.a.Qualifiers; } }); }
+      else if (sec.n === "EventData" || sec.n === "UserData") { (sec.c||[]).forEach(function(d){ if (!d.n) return;
+          if (d.n === "Data") { var key = d.a.Name || ("Data"+Object.keys(ev).length); ev[key] = textOf(d); }
+          else { (d.c||[]).forEach(function(x){ if (x.n) ev[x.n] = textOf(x); }); if (!(d.c||[]).some(function(x){return x.n;})) ev[d.n] = textOf(d); } }); }
+    });
+    return ev;
+  }
+
+  // --- walk chunks and records ---
+  var events = [], skipped = 0, chunks = 0;
+  for (var coff = 4096; coff + 512 <= buf.byteLength; coff += 65536) {
+    if (!magic(coff, "ElfChnk\0")) continue;
+    chunks++;
+    var ctx = { base: coff, names: {}, templates: {} };
+    var freeOff = u32(coff + 0x30); var limit = Math.min(coff + (freeOff || 65536), coff + 65536, buf.byteLength);
+    var p = coff + 512;
+    while (p + 24 < limit) {
+      if (!(u8[p] === 0x2a && u8[p+1] === 0x2a && u8[p+2] === 0 && u8[p+3] === 0)) break;
+      var rsize = u32(p+4); if (rsize < 28 || p + rsize > coff + 65536) break;
+      try {
+        var nodes = []; parseFragment(p + 24, p + rsize - 4, ctx, nodes, false);
+        var root = nodes.filter(function(x){ return x.n; })[0];
+        if (root) { var ev = flatten(root); ev.EventRecordID = ev.EventRecordID || u64n(p+8);
+          if (!ev.TimeCreated) ev.TimeCreated = filetime(p+16); ev.timestamp = ev.TimeCreated; events.push(ev); }
+        else skipped++;
+      } catch (e) { skipped++; }
+      p += rsize;
+    }
+  }
+  if (!chunks) return { err: "EVTX file has no readable chunks." };
+  return { events: events, skipped: skipped, chunks: chunks };
+}
+
 function parsePcap(ab){
   var dv=new DataView(ab); if(ab.byteLength<24) return {events:[],err:"file too small to be a pcap"};
   var magic=dv.getUint32(0,false), le, nano=false;
@@ -388,6 +590,15 @@ function baselineReport(list){
    this verifies the ORDER and the WINDOW — the difference between "these events share an IP" and
    "failed logins, THEN a success, THEN code execution, all inside 10 minutes" (a confirmed account
    takeover, not a coincidence). Operates on the chain's already-grouped, time-sorted events. */
+
+
+
+
+
+
+
+
+
 
 
 

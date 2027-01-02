@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 03-source-normalizers.js
  * Source-specific normalizers (GuardDuty, Apache) + timestamp coercion.
+ *
+ * In plain English: Every log format (GuardDuty, Apache, Windows…) is reshaped into ONE common event shape here, so the rest of the app never cares where a log came from.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function isGuardDuty(x) {
@@ -179,6 +181,8 @@ function normalize(input, source) {
       var u2 = _flat["targetusername"]||_flat["subjectusername"]||_flat["user"]||"";
       var lt = _flat["logontype"]!=null ? " LogonType="+_flat["logontype"] : "";
       var srcIp2 = _flat["ipaddress"]||_flat["sourceip"]||"";
+      if (eidN==="1102") action = "Audit log cleared (1102)"+(u2?": by "+u2:"");
+      if (eidN==="104") action = "Event log cleared (104)";
       if (eidN==="4625") action = "Failed logon (4625): user="+u2+(srcIp2?" from "+srcIp2:"")+lt;
       else if (eidN==="4624") action = "Logon success (4624): user="+u2+(srcIp2?" from "+srcIp2:"")+lt;
       else if (eidN==="4688") action = "Process Create (4688): "+(_flat["commandline"]||_flat["newprocessname"]||"");
@@ -270,6 +274,15 @@ var samples = {
 };
 
 /* ---------- MITRE-style detection rules ---------- */
+
+
+
+
+
+
+
+
+
 
 
 

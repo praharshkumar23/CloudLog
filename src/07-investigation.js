@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 07-investigation.js
  * Pivoting + event/incident inspectors (the investigation drawers).
+ *
+ * In plain English: The slide-in drawer: click an event or incident and this builds the detail view, the pivots, and the investigation aids.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 function pivotSpan(v){
@@ -232,6 +234,15 @@ if (typeof document !== "undefined" && document.addEventListener) {
 }
 
 // ===== Hunt: self-service investigation workbench (user-driven, precise filtering) =====
+
+
+
+
+
+
+
+
+
 
 
 

@@ -1,6 +1,8 @@
 /* ============================================================
  * CloudLog — 04-detection-rules.js
  * The MITRE-mapped detection rule set + payload signatures.
+ *
+ * In plain English: The heart: the list of attack patterns, each mapped to a MITRE ATT&CK technique, plus the payload signatures (SQLi, web shell, Log4Shell…). Add a new detection here.
  * Part of index.html; assembled by build.js. Do not add a <script> wrapper.
  * ============================================================ */
 /* Detection FIDELITY (true-positive likelihood) — distinct from severity (impact-if-true).
@@ -40,6 +42,8 @@ var FRAMEWORK_MAP = [
   [/^T1105|dropper|ingress/i,        ["DE.CM-01","DE.CM-09"],            ["D3-FA","D3-NTA"]],          // ingress tool transfer
   [/^T1566|phish/i,                  ["DE.CM-01","PR.AT-01","DE.AE-02"],["D3-NTA"]],                   // phishing
   [/^T1071|c2|beacon|dns tunnel|^T1568/i, ["DE.CM-01","DE.AE-02","RS.AN-03"], ["D3-NTA","D3-DNSTA","D3-CSPP"]], // C2 / exfil channel
+  [/^T1176|browser extension/i,        ["DE.CM-09","PR.PS-01","DE.AE-02"],["D3-PA","D3-SFA"]],          // browser extension abuse
+  [/^T1070|log.?clear|anti-forensic/i, ["DE.CM-01","PR.PS-01","RS.AN-03"],["D3-FA","D3-SFA"]],          // anti-forensics
   [/^T1547|^T1136|^T1098|persist|run key|account/i, ["DE.CM-03","PR.AA-01"], ["D3-UBA","D3-SFA"]],     // persistence / accounts
   [/^T1595|^T1046|recon|scan|enum|forced brows/i, ["DE.CM-01","ID.RA-01"], ["D3-NTA","D3-ISVA"]],      // recon / scanning
   [/^T1486|^T1496|ransom|mining|hijack/i, ["DE.CM-09","RC.RP-01","RS.MI-02"], ["D3-FA","D3-UBA"]],     // impact
@@ -64,6 +68,16 @@ function frameworkTagsHtml(ruleId, ruleName){
   return csf + d3f;
 }
 
+/* Text a host-technique rule may look at. A web request's URL, referrer and user-agent are chosen by
+   whoever sends the request, so "GET /docs/t1055.html" or "/downloads/lsass-explained.pdf" must not
+   fire Process Injection or Credential Dumping. Same field list as verdictText (02-severity-stages.js).
+   Web-attack signatures (PAYLOAD_SIGS) still scan the URL: there the request IS the evidence. */
+function hostText(e){
+  if (e && e.__hosttext != null) return e.__hosttext;
+  var t = verdictText(e); if (t.length > 65536) t = t.slice(0, 65536);
+  if (e && typeof e === "object") { try { Object.defineProperty(e,"__hosttext",{value:t,enumerable:false,configurable:true,writable:true}); } catch(_){ e.__hosttext=t; } }
+  return t;
+}
 var MITRE_RULES = [
   { id:"TI-MAL", meta:true, name:"Flagged Malicious (source verdict)", test:null,
     match:function(e){ return severityOf(e) === "malicious"; },
@@ -80,20 +94,35 @@ var MITRE_RULES = [
       var byKey = {};
       evts.forEach(function(e){
         if (/fail|invalid user|authentication failure|failed password/i.test(e.action||"")) {
-          var ipOk = e.ip && e.ip !== "-" && /^\d{1,3}(\.\d{1,3}){3}$/.test(e.ip);
+          var ipOk = e.ip && e.ip !== "-" && (/^\d{1,3}(\.\d{1,3}){3}$/.test(e.ip) || /^[0-9a-f]*:[0-9a-f:.]+$/i.test(e.ip));
           var key = ipOk ? e.ip : e.actor;               // one IP spraying many users = brute force
           if (key && key !== "unknown") (byKey[key]=byKey[key]||[]).push(e);
         }
       });
       var out = [];
-      for (var k in byKey) if (byKey[k].length >= 3) out.push({actor:k, count:byKey[k].length, events:byKey[k]});
+      // 3+ failures inside any 15-minute window. Before, there was no window at all: 3 failures spread over
+      // a month fired "high". Events with no usable time are kept together (we can't say they were spread out).
+      var WIN = 15*60*1000;
+      for (var k in byKey) {
+        var list = byKey[k].slice().sort(function(a,b){ return (Date.parse(a.time)||0)-(Date.parse(b.time)||0); });
+        var best = [], lo = 0;
+        for (var hi = 0; hi < list.length; hi++) {
+          var th = Date.parse(list[hi].time);
+          while (lo < hi && !isNaN(th) && !isNaN(Date.parse(list[lo].time)) && th - Date.parse(list[lo].time) > WIN) lo++;
+          if (hi - lo + 1 > best.length) best = list.slice(lo, hi + 1);
+        }
+        if (best.length >= 3) out.push({actor:k, count:best.length, events:best});
+      }
       return out;
     },
     title:"Repeated failed logins (possible brute force)", sev:"high",
-    desc:"Three or more failed login attempts detected for the same actor in a short window.",
+    desc:"Three or more failed logins for the same source IP (or account, when there is no IP) within 15 minutes.",
     suggestion:"Lock or reset the account, enforce MFA, and block the source IP if it is not recognized." },
   { id:"T1098", name:"Account Manipulation", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /attachuserpolicy|add member to role|setiampolicy|update user|iam change|cloud iam|attachrolepolicy|privileges? (assigned|granted)/.test(t); },
+    match:function(e){ var t=hostText(e); var f=flatOf(e); var eid=String(f.eventid||f.event_id||f.eventcode||e.eventId||"");
+      // 4728/4732/4756: a member was added to a security group. Only privileged groups count.
+      if (/^(4728|4732|4756)$/.test(eid) && /admin|domain admins|enterprise admins|schema admins|account operators|backup operators|server operators|dnsadmins|remote desktop users/.test(String(f.targetusername||f.groupname||f.targetsid||"").toLowerCase())) return true;
+      return /attachuserpolicy|add member to role|setiampolicy|update user|iam change|cloud iam|attachrolepolicy|privileges? (assigned|granted)/.test(t); },
     title:"Privilege or role modification detected", sev:"high",
     desc:"An account's permissions, group membership, or IAM policy was changed, which can indicate privilege escalation.",
     suggestion:"Verify the change was authorized via change management. Review the resulting permission set immediately." },
@@ -103,13 +132,18 @@ var MITRE_RULES = [
     desc:"A new access key or account was created, which attackers commonly use to maintain persistence.",
     suggestion:"Confirm this was requested through an approved ticket. Rotate or revoke unrecognized keys." },
   { id:"T1003", name:"Credential Dumping (Mimikatz / LSASS)", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /lsass|mimikatz|sekurlsa|comsvcs.*minidump|procdump.*lsass|lsass\.dmp|dumpert|nanodump|(reg(\.exe)?\s+save|copy|type)\s+.*(hklm.{0,4}sam|config[\/\\]sam|\\sam\b)|vssadmin.*create.*shadow/.test(t); },
+    match:function(e){ var t=hostText(e);
+      // Process access to LSASS with a read mask that dumping tools use (Sysmon 10 / 4656 style fields).
+      // 0x1fffff is left out on purpose: many legitimate products open LSASS with full access.
+      var f=flatOf(e), tgt=String(f.targetprocess||f.targetimage||f.objectname||"").toLowerCase(), acc=String(f.accesstype||f.grantedaccess||f.accessmask||"").toLowerCase(), by=String(f.process||f.sourceimage||f.processname||"").toLowerCase();
+      if (/(^|\\)lsass\.exe$/.test(tgt) && /^0x(1010|1410|1438|143a)$/.test(acc) && !/(msmpeng|csrss|wininit|services|svchost|wmiprvse|taskmgr|mrt|sense)\.exe$/.test(by)) return true;
+      return /mimikatz|sekurlsa|comsvcs(\.dll)?[\s,"']+(minidump|#\s*24)\b|ntdsutil.{0,40}\bifm\b|procdump.*lsass|lsass\.dmp|dumpert|nanodump|(reg(\.exe)?\s+save|copy|type)\s+.*(hklm.{0,4}sam|config[\/\\]sam|\\sam\b)|vssadmin.*create.*shadow/.test(t); },
     title:"Credential-dumping activity detected", sev:"high",
     desc:"A process accessed LSASS memory or ran a known credential-dumping tool (Mimikatz, comsvcs MiniDump, procdump). Classic step toward domain compromise.",
     suggestion:"Isolate the host immediately, capture memory for forensics, reset exposed credentials, and hunt the parent process chain." },
 
   { id:"T1047", name:"WMI Remote Execution", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase();
+    match:function(e){ var t=hostText(e);
       return (/\bwmic\b/.test(t) && /process\s+call\s+create/.test(t))
           || (/\/node:\S+/.test(t) && /process\s+call\s+create/.test(t))
           || /win32_process.*\.create\(/.test(t)
@@ -119,7 +153,7 @@ var MITRE_RULES = [
     suggestion:"Confirm whether the source host/account is authorised for remote admin. Review the created process and correlate with logons on the target." },
 
   { id:"T1218", name:"LOLBin Abuse (signed-binary proxy execution)", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase();
+    match:function(e){ var t=hostText(e);
       return /mshta\b.*(vbscript|javascript|http)/.test(t)
         || /rundll32\b.*(javascript:|\.sct|scrobj|shell32\.dll,shellexec_rundll.*http|url\.dll,\S*openurl\s+http|http)/.test(t)
         || /regsvr32\b.*(scrobj|\/i:http|\/u )/.test(t)
@@ -131,13 +165,13 @@ var MITRE_RULES = [
     suggestion:"Treat as malicious unless tied to known software deployment. Pull the full command line, the downloaded artefact, and the parent process." },
 
   { id:"T1570", name:"Lateral Tool Transfer / PsExec", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /psexec|psexesvc|paexec|\\\\admin\\$\\\\|smbexec|\\bwinrs\b/.test(t); },
+    match:function(e){ var t=hostText(e); return /psexec|psexesvc|paexec|\\\\admin\\$\\\\|smbexec|\\bwinrs\b/.test(t); },
     title:"Remote-execution / lateral-movement tooling (PsExec-class)", sev:"high",
     desc:"PsExec-style remote execution or a copy to an ADMIN$ share was observed — attackers use these to move laterally and run payloads across hosts.",
     suggestion:"Verify the admin activity is sanctioned. Map source→destination hosts and check for a spreading pattern." },
 
   { id:"T1105", name:"Ingress Tool Transfer (download utility)", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase();
+    match:function(e){ var t=hostText(e);
       return (/certutil.*http|bitsadmin.*\/transfer|(curl|wget)\s+https?:\/\/\S+\.(exe|dll|ps1|sh|bin)|powershell.*downloadfile|invoke-webrequest.*-outfile/.test(t)); },
     title:"File downloaded to host via a command-line utility", sev:"medium",
     desc:"A command-line tool fetched a remote file (certutil/bitsadmin/curl/wget/PowerShell). Frequently how second-stage tooling and payloads are pulled onto a beachhead.",
@@ -166,7 +200,7 @@ var MITRE_RULES = [
     desc:"Outbound traffic or tooling consistent with C2 \u2014 beaconing, reverse shell, a known C2 framework, a hostile destination domain, or a port commonly used by malware (4444, 1337, 9001, 50050 \u2026). Indicates an active foothold talking to an operator.",
     suggestion:"Isolate the host and hunt the implant. Note: C2 over 443 that looks like normal HTTPS needs threat-intel or beaconing analysis \u2014 this rule intentionally does not flag standard web ports (80/443/8080/8443)." },
   { id:"T1055.001", name:"Process Injection (unsigned module from writable path)", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); var f=flatOf(e);
+    match:function(e){ var t=hostText(e); var f=flatOf(e);
       var unsigned=(String(f["signed"])==="false"||/signed[=: ]*false|unsigned/.test(t));
       var img=String(f["image"]||f["imageloaded"]||f["targetfilename"]||"").toLowerCase();
       var badPath=/\\users\\public\\|\\temp\\|\\appdata\\|\\programdata\\|\\windows\\temp\\/.test(img+" "+t);
@@ -178,13 +212,55 @@ var MITRE_RULES = [
     desc:"An unsigned DLL was loaded from a user-writable path (Public/Temp/AppData/ProgramData), or a classic injection API was used (CreateRemoteThread, WriteProcessMemory, reflective load). Common process-hollowing / DLL-sideloading behaviour to run code inside a trusted process.",
     suggestion:"Identify the loading process and the module origin; unsigned code from writable paths inside a signed process is high-signal. Capture the DLL and the parent chain." },
 
+  { id:"T1070.001", name:"Event Log Cleared / Anti-Forensics", test:null,
+    match:function(e){ var t=hostText(e); var f=flatOf(e); var eid=String(f.eventid||f.event_id||f.eventcode||e.eventId||""); var ch=String(f.channel||f.logname||"").toLowerCase();
+      if (eid==="1102" && (!ch || ch==="security")) return true;
+      if (eid==="104" && ch==="system" && /eventlog/.test(String(f.provider||f.providername||f.source||"eventlog").toLowerCase())) return true;
+     
+      return /wevtutil(\.exe)?\s+(cl|clear-log)\b|clear-eventlog|remove-eventlog|audit log was cleared|log file was cleared|fsutil(\.exe)?\s+usn\s+deletejournal|vssadmin(\.exe)?\s+delete\s+shadows|wmic(\.exe)?\s+shadowcopy\s+delete|bcdedit(\.exe)?.*recoveryenabled\s+no|cipher(\.exe)?\s+\/w:|auditpol(\.exe)?\s+\/clear/.test(t); },
+    title:"Event logs cleared or forensic artifacts destroyed", sev:"high",
+    desc:"Security/System event logs were cleared (wevtutil cl, Clear-EventLog, Security 1102) or forensic evidence was wiped (shadow copies deleted, USN journal removed, recovery disabled). Legitimate admins almost never clear the Security log; attackers do it to hide what they did \u2014 and ransomware deletes shadow copies right before encrypting.",
+    suggestion:"Treat the clearing itself as the incident: pull logs from the SIEM/forwarder copy (the host copy is gone), identify the account and process that cleared them, and hunt the hours before the wipe for the activity it was meant to hide." },
+  /* --- Windows-telemetry rules validated against REAL .evtx attack samples (EVTX-ATTACK-SAMPLES corpus) --- */
+  { id:"T1003.001-LSASS", verdict:true, name:"LSASS memory access (credential dumping)", test:null,
+    match:function(e){ var f=flatOf(e); var eid=String(f.eventid||f.event_id||f.eventcode||e.eventId||"");
+      var obj=String(f.objectname||f.targetimage||"").toLowerCase(); var proc=String(f.processname||f.sourceimage||f.image||"").toLowerCase();
+      if(!/\\lsass\.exe$/.test(obj)) return false;
+      if(/\\(msmpeng|csrss|wininit|services|svchost|wmiprvse|taskmgr|procexp64?|mrt|sense|cylance|xagt|csfalcon)\.exe$/.test(proc)) return false;   // known-good LSASS touchers
+      if(eid==="4656"||eid==="4663") return true;                                   // handle requested / object accessed on lsass
+      if(eid==="10" && /0x(1010|1410|1438|143a|1f0fff|1f1fff|1f3fff|1fffff)\b/.test(String(f.grantedaccess||""))) return true;  // Sysmon ProcessAccess w/ read-memory rights
+      return false; },
+    title:"A process opened LSASS memory (credential dumping)", sev:"high",
+    desc:"Another process requested access to lsass.exe, the Windows process that holds logged-on credentials. Legitimate software rarely does this; tools like Mimikatz, ProcDump and comsvcs do it to steal password hashes (ATT&CK T1003.001).",
+    suggestion:"Treat the requesting process as the dumper: identify it and its parent, isolate the host, and reset credentials of every account that was logged on." },
+  { id:"T1003.006", verdict:true, name:"DCSync (directory replication by a user account)", test:null,
+    match:function(e){ var f=flatOf(e); var eid=String(f.eventid||f.event_id||f.eventcode||e.eventId||""); if(eid!=="4662") return false;
+      var props=String(f.properties||"").toLowerCase(); if(!/1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c/.test(props)) return false;
+      var who=String(f.subjectusername||e.actor||""); return !/\$$/.test(who); },                 // machine accounts (DC$) replicate legitimately
+    title:"DCSync — a user account pulled password data from the domain controller", sev:"high",
+    desc:"Event 4662 shows a replication request (DS-Replication-Get-Changes) made by a normal user account instead of a domain controller. That is how an attacker with elevated rights copies every password hash in the domain (ATT&CK T1003.006).",
+    suggestion:"This is domain-wide compromise: identify the account and source host, assume all domain credentials are exposed, and plan a krbtgt reset." },
+  { id:"T1547.005", verdict:true, name:"LSASS writing a file (memssp / SSP credential capture)", test:null,
+    match:function(e){ var f=flatOf(e); var eid=String(f.eventid||f.event_id||f.eventcode||e.eventId||""); var img=String(f.image||"").toLowerCase(); var tf=String(f.targetfilename||"").toLowerCase();
+      if(/mimilsa\.log|\\kiwissp\.log/.test(tf)) return true;                           // Mimikatz memssp / kiwissp artifacts
+      return eid==="11" && /\\lsass\.exe$/.test(img) && !/\\windows\\(system32\\config|serviceprofiles|logs)\\|\.etl$|\\temp\\lsass/.test(tf); },
+    title:"LSASS created a file \u2014 credential capture via injected SSP", sev:"high",
+    desc:"lsass.exe does not normally create files. When it does, a malicious Security Support Provider (e.g. Mimikatz memssp) is usually logging plaintext passwords as users log in (ATT&CK T1547.005 / T1003).",
+    suggestion:"Collect the written file, treat every password entered on this host since as compromised, and look for how the SSP was registered (Security Packages registry key)." },
+  { id:"T1176", name:"Browser Extension Install / Sideload", test:null,
+    match:function(e){ var t=hostText(e);
+      return /--load-extension=|extensioninstallforcelist|\\{1,2}software\\{1,2}(policies\\{1,2})?(microsoft\\{1,2}edge|google\\{1,2}chrome)\\{1,2}extensions\\{1,2}|\\{1,2}user data\\{1,2}[^\\]+\\{1,2}extensions\\{1,2}[a-p]{32}\\{1,2}|\.crx\b|\bfrom_webstore["':= ]+false|"location"\s*:\s*4\b|developer mode.*extension|unpacked extension/.test(t); },
+    title:"Browser extension installed, sideloaded, or force-installed", sev:"medium",
+    desc:"A browser extension was installed or loaded outside the normal store flow \u2014 an unpacked/developer-mode load (--load-extension), a registry side-install, or a policy force-install (ExtensionInstallForcelist). Malicious extensions steal sessions/cookies, inject into every page, and persist because users can't remove force-installed ones (ATT&CK T1176).",
+    suggestion:"Pull the 32-char extension ID and check it exists in the Edge/Chrome store; read manifest.json permissions (<all_urls>, cookies, webRequest, nativeMessaging = high risk); hash the files; check what msedge.exe/chrome.exe connected to after the install time; if malicious, remove it, revoke sessions, reset passwords, and block the ID via ExtensionInstallBlocklist fleet-wide." },
   { id:"T1059.001", name:"Suspicious PowerShell", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /powershell/.test(t) && /-enc|-e |-encodedcommand|-nop|-w hidden|hidden|downloadstring|iex\(/.test(t); },
+    match:function(e){ var t=hostText(e); t=t.replace(/\^/g,"");
+      return /\b(powershell|pwsh)(\.exe)?\b/.test(t) && /\s[-\/](ec|e|en|enc|enco|encod|encode|encoded|encodedc\w*)\s+[a-z0-9+\/=]{4,}|\s[-\/]w\w*\s+h(idden)?\b|downloadstring|downloadfile|\biex\s*[\(\$"']|invoke-expression|\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b.{0,60}https?:/.test(t); },
     title:"Obfuscated / encoded PowerShell", sev:"high",
     desc:"PowerShell executed with encoding or hidden-window flags — commonly used to run obfuscated payloads.",
     suggestion:"Decode the command line, identify the payload, and check for follow-on process creation and network connections." },
   { id:"T1059.004", name:"Linux Shell Execution (LOLBin)", test:null,
-    match:function(e){ var t=(e.action+" "+(e.cmds||[]).join(" ")+" "+rawStr(e)).toLowerCase();
+    match:function(e){ var t=((e.cmds||[]).join(" ")+" "+hostText(e)).toLowerCase();
       return /base64\s+(?:-d|--decode)[^\n|]*\|\s*(?:ba)?sh\b|(?:curl|wget)\s+[^\n|;]*\|\s*(?:ba|z|a)?sh\b|(?:curl|wget)\s+[^\n|;]*\|\s*(?:python[0-9]?|perl|ruby)\b|\|\s*(?:ba)?sh\s+-[a-z]*s|python[0-9]?\s+-c\s+['"][^'"]*(?:socket|subprocess|os\.system|pty)|perl\s+-e\s+['"][^'"]*socket|\bmkfifo\b[^\n]*\|\s*(?:ba)?sh|\bnc\b\s+-[a-z]*e\b|\/dev\/tcp\//.test(t); },
     title:"Linux living-off-the-land execution", sev:"high",
     desc:"A command piped a download or base64-decoded blob straight into a shell/interpreter (e.g. curl|sh, wget|python, base64 -d|bash) or opened a reverse shell — a very common cloud/Linux initial-execution pattern.",
@@ -216,20 +292,60 @@ var MITRE_RULES = [
     desc:"GuardDuty flagged IAM activity from a malicious/unknown source or anomalous credential use — possible stolen credentials.",
     suggestion:"Rotate the affected credentials, review CloudTrail for the principal's recent actions, and enforce MFA." },
   { id:"T1547.001", name:"Run Key Persistence", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /currentversion\\run|\brun key\b|schtasks|scheduled task|new-service|sc create|startup folder/.test(t); },
+    match:function(e){ var t=hostText(e); return /currentversion\\run|\brun key\b|schtasks|scheduled task|new-service|sc create|startup folder/.test(t); },
     title:"Registry Run-key persistence", sev:"medium",
     desc:"A program registered itself to auto-start via a Run key — a common persistence mechanism.",
     suggestion:"Verify the referenced binary is legitimate; if not, remove the key and the payload." },
   { id:"T1071.001-B", name:"C2 Beaconing (behavioral)", test:null,
+    /* Real beaconing analysis, not "many connections to one IP": for each src->dst pair we measure the
+       inter-arrival intervals and score PERIODICITY (share of intervals clustered around the median —
+       tolerant of the jitter real implants add), JITTER (coefficient of variation), PAYLOAD CONSISTENCY
+       (implants send near-identical check-in sizes) and DURATION. Known updater/telemetry/CDN domains
+       are excluded so a 60-second Teams keepalive is not called Cobalt Strike. Deterministic + explained. */
     group:function(evts){
       var by={};
-      evts.forEach(function(e){ var r=e.raw||{}; var dst=r.dst_ip||e.ip; if((e.source==="PCAP"||r.dst_ip) && dst && classifyIp(dst)==="public"){ (by[dst]=by[dst]||[]).push(e); } });
-      var out=[]; for(var k in by){ if(by[k].length>=6) out.push({actor:k,count:by[k].length,events:by[k]}); }
+      evts.forEach(function(e){ var r=e.raw||{}; var f=flatOf(e);
+        var dst = r.dst_ip || f.destinationip || f.dest_ip || f.destip || f.idresph || ((e.source==="PCAP")?e.ip:null);
+        if(!dst || classifyIp(dst)!=="public") return;
+        var dom = String(f.destinationhostname || f.host || f.query || r.dns || "").toLowerCase();
+        if(dom && BENIGN_DOMAIN.test(dom)) return;                              // updaters / CDNs / telemetry
+        var t = Date.parse(e.time); if(isNaN(t)) return;
+        var src = r.src_ip || f.sourceip || f.src_ip || (e.actor && classifyIp(e.actor)!=="n/a" ? e.actor : "") || "?";
+        var bytes = +(r.bytes || f.orig_bytes || f.bytes_out || f.bytes_sent || f.requestbodylen || f.inclLen || 0) || null;
+        var k = src+"\u2192"+dst+":"+(f.destinationport||r.dst_port||f.dest_port||"");
+        (by[k]=by[k]||{src:src,dst:dst,port:(f.destinationport||r.dst_port||f.dest_port||""),pts:[]}).pts.push({t:t,b:bytes,e:e});
+      });
+      var out=[];
+      Object.keys(by).forEach(function(k){
+        var g=by[k]; if(g.pts.length<8) return;                                   // need a real series
+        g.pts.sort(function(a,b){return a.t-b.t;});
+        var iv=[]; for(var i=1;i<g.pts.length;i++){ var d=(g.pts[i].t-g.pts[i-1].t)/1000; if(d>0) iv.push(d); }
+        if(iv.length<7) return;
+        var sorted=iv.slice().sort(function(a,b){return a-b;}); var med=sorted[Math.floor(sorted.length/2)];
+        if(med<5) return;                                                        // sub-5s = bursty app traffic, not beaconing
+        var mean=iv.reduce(function(a,b){return a+b;},0)/iv.length;
+        var sd=Math.sqrt(iv.reduce(function(a,b){return a+(b-mean)*(b-mean);},0)/iv.length);
+        var jitter=mean?sd/mean:1;                                               // coefficient of variation
+        var periodicity=iv.filter(function(d){ return d>=med*0.5 && d<=med*1.5; }).length/iv.length;
+        var durMin=(g.pts[g.pts.length-1].t-g.pts[0].t)/60000;
+        var sizes=g.pts.map(function(p){return p.b;}).filter(function(b){return b!=null;});
+        var sizeCv=null; if(sizes.length>=5){ var sm=sizes.reduce(function(a,b){return a+b;},0)/sizes.length; var ssd=Math.sqrt(sizes.reduce(function(a,b){return a+(b-sm)*(b-sm);},0)/sizes.length); sizeCv=sm?ssd/sm:1; }
+        // decision: strongly periodic AND sustained; payload consistency / non-web port strengthen it
+        // three tiers: a highly regular short series (common in 5-minute IR captures), a sustained periodic
+        // series with realistic jitter, or a long moderately-periodic series with near-identical payloads
+        var tight    = periodicity>=0.85 && jitter<=0.15 && durMin>=3;
+        var strong   = periodicity>=0.7  && jitter<=0.35 && durMin>=20;
+        var moderate = periodicity>=0.6  && jitter<=0.5  && durMin>=45 && (sizeCv!=null && sizeCv<=0.15);
+        if(!(tight||strong||moderate)) return;
+        var why = g.pts.length+" connections over "+(durMin>=120?(durMin/60).toFixed(1)+" h":Math.round(durMin)+" min")+", median interval "+(med>=120?Math.round(med/60)+" min":Math.round(med)+" s")+", periodicity "+Math.round(periodicity*100)+"%, jitter "+Math.round(jitter*100)+"%"+(sizeCv!=null?", payload size variation "+Math.round(sizeCv*100)+"%":"")+(g.port?", port "+g.port:"");
+        var fw = (Math.abs(med-60)<=6 && jitter<=0.15) ? " Interval \u224860 s with low jitter matches a Cobalt Strike default \u2014 but many legitimate agents also check in every 60 s, so confirm the destination's reputation before acting." : "";
+        out.push({ actor:g.dst, count:g.pts.length, events:g.pts.map(function(p){return p.e;}), note:why+fw });
+      });
       return out;
     },
-    title:"Repeated outbound connections to one host (possible C2 beacon)", sev:"high",
-    desc:"A host made many outbound connections to the same external IP at a steady cadence \u2014 a hallmark of command-and-control beaconing.",
-    suggestion:"Identify the process/host generating the traffic, block the destination, and inspect for implant persistence." },
+    title:"Periodic outbound connections to one host (C2 beaconing pattern)", sev:"high",
+    desc:"A host contacted the same external destination on a steady, machine-like cadence over a sustained period \u2014 the timing fingerprint of command-and-control check-ins. Scored on periodicity, jitter, payload-size consistency and duration; known updater/CDN/telemetry domains are excluded.",
+    suggestion:"Identify the process behind the connections (Sysmon EID 3 / EDR), check the destination's reputation and age, and look for what runs right after each check-in. A beacon with consistent payload sizes and a non-web port is high-confidence; a 60 s cadence to a well-known SaaS domain is usually a keepalive." },
   { id:"T1568", name:"Suspicious DNS (DGA / rare TLD)", test:null,
     match:function(e){ var d=(e.raw&&e.raw.dns)||""; if(!d) return false; return isRareTld(d)||looksDGA(d); },
     title:"DNS query to suspicious domain (DGA or rare TLD)", sev:"medium",
@@ -267,32 +383,43 @@ var MITRE_RULES = [
     desc:"An inbound email showed phishing characteristics (spoofed sender, malicious attachment, or credential-harvest link).",
     suggestion:"Confirm the recipient did not open the attachment/link; pull the message and check for others in the campaign." },
   { id:"T1071.004", name:"DNS Tunneling", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /dns tunnel|\bt1071\.004\b/.test(t) || (e.raw && +e.raw.query_count>=100); },
+    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); if (/dns tunnel|\bt1071\.004\b/.test(t)) return true;
+      var f=flatOf(e), cnt=+(f.query_count||f.querycount||f.count||0), qt=String(f.query_type||f.qtype_name||f.qtype||f.record_type||"").toUpperCase();
+      var q=String(f.dns_query||f.query||f.qname||f.query_name||"").replace(/\[\.\]/g,".");
+      var label=q.split(".")[0]||"";
+      var encoded=label.length>=30 && /^[a-z0-9+\/=_-]+$/i.test(label) && (/[0-9]/.test(label) || /[A-Z]/.test(label) && /[a-z]/.test(label));
+      return cnt>=100 || (/^(TXT|NULL|ANY)$/.test(qt) && cnt>=50) || encoded; },
+    verdict:true,
     title:"DNS tunneling (data over DNS)", sev:"high",
     desc:"An unusually high volume of DNS queries or long/encoded subdomains suggests data is being tunneled over DNS.",
     suggestion:"Identify the host and domain, block the resolver path, and inspect for the exfiltrated data." },
   { id:"T1558.003", name:"Kerberoasting", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /kerberoast|kerberos.*tgs.*(rc4|0x17|encryption)|service ticket.*rc4|\bt1558\.003\b/.test(t); },
+    match:function(e){ var f=flatOf(e); var eid=String(f.eventid||f.event_id||f.eventcode||e.eventId||"");
+      // The event itself: 4769 service ticket with RC4 (0x17) for a user-style service account. Machine
+      // accounts (ending in $) and krbtgt are excluded; their tickets are not crackable the same way.
+      if (eid==="4769") { var enc=String(f.ticketencryptiontype||"").toLowerCase(), svc=String(f.servicename||"").toLowerCase();
+        if ((enc==="0x17"||enc==="23") && svc && !/\$$/.test(svc) && svc!=="krbtgt" && String(f.status||"0x0").toLowerCase()==="0x0") return true; }
+      var t=hostText(e); return /kerberoast|kerberos.*tgs.*(rc4|0x17|encryption)|service ticket.*rc4|\bt1558\.003\b/.test(t); },
     title:"Kerberoasting (service ticket request)", sev:"high",
     desc:"A Kerberos TGS request pattern consistent with harvesting service tickets for offline password cracking.",
     suggestion:"Review the requesting account, rotate affected service-account passwords, and check for weak SPN passwords." },
   { id:"T1055", name:"Process Injection", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /process injection|createremotethread|\bt1055\b|reflective (dll|load)|hollow/.test(t); },
+    match:function(e){ var t=hostText(e); return /process injection|createremotethread|\bt1055\b|reflective (dll|load)|process hollow|hollowing/.test(t); },
     title:"Process injection", sev:"high",
     desc:"A process wrote to or created a thread in another process's memory space \u2014 a stealthy code-execution technique.",
     suggestion:"Identify source and target process, capture memory, and hunt for the injected payload." },
   { id:"T1021.002", name:"Lateral Movement (PsExec/SMB)", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /psexec|psexesvc|paexec|\\\\[^\\]+\\admin\$|smbexec|\bwinrs\b|\bt1021\.002\b|\bt1570\b/.test(t); },
+    match:function(e){ var t=hostText(e); return /psexec|psexesvc|paexec|\\\\[^\\]+\\admin\$|smbexec|\bwinrs\b|\bt1021\.002\b|\bt1570\b/.test(t); },
     title:"Lateral movement (PsExec / admin share)", sev:"high",
     desc:"Remote execution via SMB/PsExec-style tooling, commonly used to move between hosts.",
     suggestion:"Map source\u2192target, verify the account, and check both hosts for follow-on activity." },
-  { id:"T1078", name:"Impossible Travel", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /impossible travel|t1078\b/.test(t); },
+  { id:"T1078", name:"Impossible Travel (labelled by the source)", test:null,
+    match:function(e){ var t=hostText(e); return /impossible travel|t1078\b/.test(t); },
     title:"Impossible travel (geographically improbable logins)", sev:"high",
-    desc:"The same account authenticated from distant locations within a time window too short to travel \u2014 a strong account-compromise signal.",
+    desc:"The source system (for example an identity provider) labelled this sign-in as impossible travel. CloudLog does not compute distance or speed itself, so the rule only fires when the log already says so.",
     suggestion:"Force re-authentication, review the sessions, and check for token theft or credential compromise." },
   { id:"T1486", name:"Ransomware", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /ransomware|\bt1486\b|mass file (encrypt|rename)|\.locked\b|shadowcopy delete/.test(t) || (e.raw && +e.raw.files_affected>=50); },
+    match:function(e){ var t=hostText(e); return /ransomware|\bt1486\b|mass file (encrypt|rename)|\.locked\b|shadowcopy delete/.test(t) || (e.raw && +e.raw.files_affected>=50); },
     title:"Ransomware / mass file encryption", sev:"high",
     desc:"A process encrypted or renamed a large number of files, or matched known ransomware behavior.",
     suggestion:"Isolate the host immediately, preserve a sample, identify patient zero, and check backups before recovery." },
@@ -302,7 +429,7 @@ var MITRE_RULES = [
     desc:"A host probed many ports/services, consistent with reconnaissance before an attack.",
     suggestion:"Confirm whether the source is an authorized scanner; if not, block and watch for follow-on exploitation." },
   { id:"T1548", name:"Privilege Escalation", test:null,
-    match:function(e){ var t=(e.action+" "+rawStr(e)).toLowerCase(); return /privilege escalation|\bt1548\b|\bt1068\b|getsystem|uac bypass|sudo abuse/.test(t); },
+    match:function(e){ var t=hostText(e); return /privilege escalation|\bt1548\b|\bt1068\b|getsystem|uac bypass|sudo abuse/.test(t); },
     title:"Privilege escalation", sev:"high",
     desc:"Activity consistent with elevating from a normal user to administrative/SYSTEM privileges.",
     suggestion:"Identify how elevation occurred, review what ran as the elevated context, and patch the vector." },
@@ -523,6 +650,15 @@ PAYLOAD_SIGS.forEach(function(sig){
     desc:"A raw "+sig.name+" pattern was seen in the request URL, body, or headers (after decoding).",
     suggestion:"Confirm whether the request succeeded, block the source, and check for follow-on activity." });
 });
+
+
+
+
+
+
+
+
+
 
 
 

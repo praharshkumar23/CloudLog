@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Cloud Log Dashboard</title>
 <style>
@@ -651,6 +652,45 @@ li.ps-link:hover{ background:rgba(47,230,224,.10); }
 .insp-br b{ color:#fff; font-family:var(--mono); }
 .insp-tech{ display:flex; flex-wrap:wrap; gap:6px; }
 .insp-rel .rel-row{ font-size:12.5px; color:#d3dbf2; padding:5px 0; border-bottom:1px solid rgba(255,255,255,.05); }
+
+.cov-grid{ display:flex; flex-direction:column; gap:4px; }
+.cov-row{ display:grid; grid-template-columns:170px 1fr; gap:10px; align-items:center; padding:5px 8px; border-radius:7px; background:rgba(255,255,255,.02); }
+.cov-row.cov-gap{ background:rgba(255,77,109,.06); }
+.cov-tactic{ font-size:12px; color:#dfe6ff; font-weight:600; }
+.cov-n{ color:var(--signal); font-family:var(--mono); margin-left:4px; }
+.cov-chips{ display:flex; flex-wrap:wrap; gap:4px; }
+.cov-chip{ font-family:var(--mono); font-size:10.5px; padding:1px 7px; border-radius:5px; background:rgba(255,255,255,.05); color:#8f9ac0; border:1px solid var(--border2); }
+.cov-chip.cov-fired{ background:rgba(47,230,224,.14); color:#bff3f0; border-color:rgba(47,230,224,.4); font-weight:700; }
+.cov-none{ font-size:11.5px; color:#ff8098; }
+
+.noise-panel{ border-left:3px solid var(--warn) !important; }
+.noise-trusted{ font-size:12.5px; color:#6ff0c2; background:rgba(60,224,160,.08); border:1px solid rgba(60,224,160,.3); border-radius:8px; padding:8px 12px; margin-bottom:8px; }
+
+.help-list{ margin:6px 0 8px 18px; font-size:12.5px; color:#d3dbf2; line-height:1.6; }
+.help-code{ background:rgba(0,0,0,.35); border:1px solid var(--border2); border-radius:8px; padding:9px 11px; font-family:var(--mono); font-size:11.5px; color:#cfe3ff; white-space:pre-wrap; margin:6px 0; }
+
+/* Narrow screens. Before this block the 240px sidebar kept its width on a phone, the six KPI cards were
+   cut off, and the page scrolled sideways. Content now comes first and the sidebar moves below it. */
+@media (max-width:1100px){ .metrics{ grid-template-columns:repeat(3,1fr); } .content-grid{ grid-template-columns:1fr; } }
+@media (max-width:900px){
+  .app{ grid-template-columns:1fr; }
+  .main{ order:1; padding:16px; min-width:0; }
+  .sidenav{ order:2; border-right:0; border-top:1px solid var(--border2); }
+  .topbar{ flex-direction:column; gap:12px; }
+  .topbar-actions{ flex-wrap:wrap; }
+  .tabs{ overflow-x:auto; flex-wrap:nowrap; -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
+  .tabs > *{ flex:0 0 auto; }
+  .metrics{ grid-template-columns:repeat(2,1fr); gap:8px; }
+  .cov-row, .insp-row{ grid-template-columns:1fr; }
+  table{ display:block; overflow-x:auto; max-width:100%; }
+}
+
+.skill-box{ margin-top:8px; padding:8px 10px; border:1px solid var(--border2); border-radius:8px; font-size:12.5px; line-height:1.6; }
+.skill-link{ display:inline-block; margin:2px 6px 2px 0; padding:1px 8px; border-radius:6px; background:var(--signal-soft); color:var(--signal); text-decoration:none; font-family:var(--mono); font-size:11.5px; }
+.skill-link:hover{ text-decoration:underline; }
+.skill-learn{ margin-top:4px; opacity:.85; }
+.skill-note{ margin-top:6px; color:#ffb454; }
+.verdict-info{ color:var(--muted); }
 </style>
 </head>
 <body>
@@ -693,6 +733,7 @@ li.ps-link:hover{ background:rgba(47,230,224,.10); }
       <div class="nav-mybtns">
         <button class="s-chip settings-open" data-modal="modalRule">➕ Detection rule</button>
         <button class="s-chip settings-open" data-modal="modalIntel">📥 Import intel</button>
+        <button class="s-chip settings-open" data-modal="modalExport">📤 How to export your logs</button>
         <button class="s-chip settings-open" data-modal="modalAuth">🔐 Access &amp; encryption</button>
         <button class="s-chip settings-open" data-modal="modalSec">🛡️ About security</button>
       </div>
@@ -1006,7 +1047,52 @@ Thousands of events are collapsed into a few <b>incidents</b>, each with a Decis
                   </span>
                 </div>
                 <div id="crList" style="margin-top:8px;"></div></div></div></div>
-<div class="modal-overlay" id="modalIntel"><div class="modal-box"><div class="modal-head"><span>📥 Import intelligence — IOC list · allow-list · YARA</span><button class="modal-x" data-close="modalIntel">✕</button></div><div class="modal-body"><p class="muted small" style="margin:8px 0;">Match your own threat intel against the loaded logs. Saved inside the case file.</p>
+<div class="modal-overlay" id="modalExport"><div class="modal-box"><div class="modal-head"><span>📤 How to get your logs into CloudLog</span><button class="modal-x" data-close="modalExport">✕</button></div><div class="modal-body">
+<p class="muted small" style="margin:8px 0;">You don’t need to be an expert to get data in. Pick your system, copy the command, drop the result into CloudLog. Everything stays on your machine.</p>
+<details class="how-panel" open><summary>Windows event logs (.evtx) — just drop the file</summary><div class="how-body">
+<p>CloudLog reads Windows’ native <b>.evtx</b> files directly — no conversion needed. Get them from:</p>
+<ul class="help-list"><li><b>Event Viewer</b> → right-click <i>Security</i> (or <i>Microsoft-Windows-Sysmon/Operational</i>) → <i>Save All Events As…</i> → .evtx</li>
+<li><b>PowerShell (admin):</b> <code>wevtutil epl Security C:\\logs\\Security.evtx</code></li>
+<li>Or copy straight from <code>C:\\Windows\\System32\\winevt\\Logs\\</code></li></ul>
+<p class="muted small">Tip: for attacks, you want <b>Security</b> (logons, 4688 process creation) and <b>Sysmon</b> (process/network/file detail). Enable command-line logging and install Sysmon for the richest results.</p></div></details>
+<details class="how-panel"><summary>Windows / Sysmon as JSON (PowerShell)</summary><div class="how-body"><pre class="help-code">Get-WinEvent -LogName Security -MaxEvents 5000 |
+  Select-Object TimeCreated, Id, MachineName, Message |
+  ConvertTo-Json -Depth 3 | Out-File security.json</pre>
+<pre class="help-code">Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" -MaxEvents 5000 |
+  ConvertTo-Json -Depth 3 | Out-File sysmon.json</pre></div></details>
+<details class="how-panel"><summary>Linux (SSH, auth, system)</summary><div class="how-body"><pre class="help-code"># Ubuntu/Debian
+sudo cp /var/log/auth.log ~/auth.log
+# RHEL/CentOS
+sudo cp /var/log/secure ~/secure.log
+# systemd journal, last 24h, as JSON
+journalctl --since "24 hours ago" -o json > journal.json</pre></div></details>
+<details class="how-panel"><summary>Wazuh</summary><div class="how-body"><p>On the manager, alerts are already JSON:</p><pre class="help-code">sudo cp /var/ossec/logs/alerts/alerts.json ~/wazuh-alerts.json</pre><p class="muted small">Or in the Wazuh dashboard: Discover → select time range → Share → CSV. CloudLog reads both.</p></div></details>
+<details class="how-panel"><summary>Splunk</summary><div class="how-body"><p>Run your search, then <b>Export</b> → JSON or CSV. Or from the CLI:</p><pre class="help-code">splunk search "index=main earliest=-24h" -output json > splunk.json</pre></div></details>
+<details class="how-panel"><summary>Zeek / Suricata / network</summary><div class="how-body"><pre class="help-code"># Zeek JSON logs
+cat /opt/zeek/logs/current/http.log > http.json
+# Suricata
+cp /var/log/suricata/eve.json ~/eve.json
+# packet capture (drop the .pcap straight in)
+sudo tcpdump -i eth0 -w capture.pcap</pre></div></details>
+<details class="how-panel"><summary>AWS GuardDuty / CloudTrail</summary><div class="how-body"><pre class="help-code">aws guardduty list-findings --detector-id &lt;id&gt; --query FindingIds --output json > ids.json
+aws guardduty get-findings --detector-id &lt;id&gt; --finding-ids file://ids.json > guardduty.json</pre><p class="muted small">CloudTrail: download the .json.gz files from your trail’s S3 bucket, unzip, and drop them in.</p></div></details>
+<details class="how-panel"><summary>Apache / Nginx web servers</summary><div class="how-body"><pre class="help-code">sudo cp /var/log/apache2/access.log ~/access.log     # Apache
+sudo cp /var/log/nginx/access.log ~/access.log       # Nginx</pre><p class="muted small">Plain access logs work as-is. Error logs too.</p></div></details>
+<p class="muted small" style="margin-top:10px;">Don’t have logs yet? Click any <b>sample</b> in the sidebar to explore the tool first.</p>
+</div></div></div>
+<div class="modal-overlay" id="modalIntel"><div class="modal-box"><div class="modal-head"><span>📥 Import intelligence — org profile · IOC list · allow-list · Sigma · YARA</span><button class="modal-x" data-close="modalIntel">✕</button></div><div class="modal-body"><p class="muted small" style="margin:8px 0;">Match your own threat intel against the loaded logs. Saved inside the case file.</p>
+                <div class="intel-block" style="border-top:none;padding-top:0;">
+                  <label class="intel-label">🏢 Org profile — who is <b>expected</b> to do risky-looking things here. Cuts internal false alarms (admins, scanners, developers) with tiered downgrades, never blind suppression: hard indicators like mimikatz still fire. Every downgrade shows its reason.</label>
+                  <textarea id="opText" class="intel-ta" style="min-height:120px" placeholder='{
+  "adminAccounts": ["jsmith", "svc_sccm", "CORP\\itadmin"],
+  "adminHosts":    ["JUMP01", "SCCM-01", "10.10.5.0/24"],
+  "scannerIps":    ["10.10.9.5", "10.10.9.0/28"],
+  "devSubnets":    ["10.20.0.0/16"],
+  "notes":         "IT + AppSec teams, reviewed 2026-09"
+}'></textarea>
+                  <div class="intel-row"><label class="btn btn-outline intel-file">Import file<input type="file" id="opFile" hidden/></label><button class="btn btn-primary" id="opApply">Apply org profile</button><button class="btn btn-outline" id="opClear" style="padding:6px 12px;font-size:12px;">Clear</button><span id="opMsg" class="muted small"></span></div>
+                  <div class="muted small" style="margin-top:6px;">Also: marking an incident <b>False Positive</b> teaches the tool — that entity's suspicious-tier hits show as normal next time (malicious still fires). Remembered across sessions.</div>
+                </div>
                 <div class="intel-block">
                   <label class="intel-label">Known-bad IOCs — IPs / domains / hashes, one per line (matches become malicious)</label>
                   <textarea id="blText" class="intel-ta" placeholder="185.220.101.7&#10;evil-c2.ru&#10;44d88612fea8a8f36de82e1278abb02f"></textarea>
@@ -1018,9 +1104,19 @@ Thousands of events are collapsed into a few <b>incidents</b>, each with a Decis
                   <div class="intel-row"><label class="btn btn-outline intel-file">Import file<input type="file" id="alFile" hidden/></label><button class="btn btn-primary" id="alApply">Apply allow-list</button><span id="alMsg" class="muted small"></span></div>
                 </div>
                 <div class="intel-block">
+                  <label class="intel-label">Trusted internal sources — your vuln scanners, pentest hosts, admin/dev/CI accounts. One per line: ip/user/host,reason. Their scans, PowerShell, probes and failed logins become "expected"; malware/credential-dumping/C2 still flag.</label>
+                  <textarea id="tiText" class="intel-ta" placeholder="10.0.5.20,Nessus scanner&#10;svc_jenkins,CI build account&#10;pentest-01,red team box"></textarea>
+                  <div class="intel-row"><label class="btn btn-outline intel-file">Import file<input type="file" id="tiFile" hidden/></label><button class="btn btn-primary" id="tiApply">Apply trusted list</button><span id="tiMsg" class="muted small"></span></div>
+                </div>
+                <div class="intel-block">
                   <label class="intel-label">Asset criticality — hostname/IP,level (1-10), one per line. Auto-guessed from names (DC/prod/lab) if not listed.</label>
                   <textarea id="acText" class="intel-ta" placeholder="DC01,10&#10;PROD-SQL01,9&#10;LAB-VM07,2"></textarea>
                   <div class="intel-row"><label class="btn btn-outline intel-file">Import file<input type="file" id="acFile" hidden/></label><button class="btn btn-primary" id="acApply">Apply asset list</button><span id="acMsg" class="muted small"></span></div>
+                </div>
+                <div class="intel-block">
+                  <label class="intel-label">Sigma rules — the standard log-detection format (selections, keywords, and/or/not, "1 of them", contains/startswith/endswith/re, * wildcards). Paste one or many (separate with ---).</label>
+                  <textarea id="sigmaText" class="intel-ta" placeholder="title: Mimikatz execution&#10;level: high&#10;tags: [attack.t1003.001]&#10;detection:&#10;  selection:&#10;    CommandLine|contains: sekurlsa&#10;  condition: selection"></textarea>
+                  <div class="intel-row"><label class="btn btn-outline intel-file">Import .yml<input type="file" id="sigmaFile" hidden/></label><button class="btn btn-primary" id="sigmaApply">Apply Sigma</button><span id="sigmaMsg" class="muted small"></span></div>
                 </div>
                 <div class="intel-block">
                   <label class="intel-label">YARA rules — string-subset (strings: + any/all/N of them). Hex &amp; PE modules unsupported.</label>

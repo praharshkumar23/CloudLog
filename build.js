@@ -29,7 +29,8 @@ const TITLES = {
   "11-iocs-and-enrichment.js":      "IOC extraction, IP/CIDR/TLD classification, enrichment links",
   "12-correlation-and-parsers.js":  "Incident correlation and the text-format parsers",
   "13-decisions-and-cases.js":      "Scenarios, decision cards, sequence engine, case management",
-  "14-auth-and-crypto.js":          "Access control, AES-256 case encryption, boot"
+  "14-auth-and-crypto.js":          "Access control, AES-256 case encryption, boot",
+  "15-skill-map.js":                "Skill map  —  each rule to skills in Anthropic-Cybersecurity-Skills"
 };
 
 const stripHeader = t => t.replace(/^\/\* =+[\s\S]*?=+ \*\/\n/, "");
@@ -43,7 +44,9 @@ const assembled = order
   .map(name => banner(name) + stripHeader(fs.readFileSync(path.join(ROOT, "src", name), "utf8")).replace(/\n$/, ""))
   .join("\n\n");
 
-const outHtml = template.replace("\n/*__CLOUDLOG_MODULES__*/\n", assembled);
+// Function form: String.replace interprets $&, $1, $$ in a replacement STRING, which would corrupt
+// any source containing them (e.g. a regex-escape helper using "$&"). A function return is literal.
+const outHtml = template.replace("\n/*__CLOUDLOG_MODULES__*/\n", function(){ return assembled; });
 const target = path.join(ROOT, "index.html");
 if (process.argv.includes("--check")) {
   const cur = fs.readFileSync(target, "utf8");
